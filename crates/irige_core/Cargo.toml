@@ -1,0 +1,14 @@
+[package]
+name = "irige_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Memory-safe, deterministic core systems for Irige Game Engine exposed over a C11 ABI."
+
+[lib]
+name = "irige_core"
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
