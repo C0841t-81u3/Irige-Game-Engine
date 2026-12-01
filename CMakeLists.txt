@@ -1,0 +1,178 @@
+cmake_minimum_required(VERSION 3.20)
+project(irige_engine VERSION 0.1.0 LANGUAGES C CXX)
+
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build configuration (Debug, Release, RelWithDebInfo, MinSizeRel)" FORCE)
+endif()
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# ---------------------------------------------------------------------------
+# Rust core static library (crates/irige_core -> C11 ABI)
+# ---------------------------------------------------------------------------
+find_program(CARGO_EXECUTABLE cargo
+    HINTS
+        "$ENV{CARGO_HOME}/bin"
+        "$ENV{USERPROFILE}/.cargo/bin"
+        "$ENV{HOME}/.cargo/bin"
+)
+if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "Rust Cargo executable not found. Install Rust via https://rustup.rs and ensure 'cargo' is on PATH.")
+endif()
+
+find_program(RUSTC_EXECUTABLE rustc
+    HINTS
+        "$ENV{CARGO_HOME}/bin"
+        "$ENV{USERPROFILE}/.cargo/bin"
+        "$ENV{HOME}/.cargo/bin"
+)
+
+set(IRIGE_RUST_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/crates/irige_core/Cargo.toml")
+set(IRIGE_RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+set(IRIGE_RUST_PROFILE_ROOT "${IRIGE_RUST_TARGET_DIR}")
+set(IRIGE_CARGO_TARGET_ARGS "")
+
+if(WIN32 AND RUSTC_EXECUTABLE)
+    execute_process(
+        COMMAND "${RUSTC_EXECUTABLE}" -vV
+        OUTPUT_VARIABLE IRIGE_RUSTC_INFO
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT IRIGE_RUSTC_INFO MATCHES "host: x86_64-pc-windows-gnu")
+        set(IRIGE_CARGO_TARGET_ARGS --target x86_64-pc-windows-gnu)
+        set(IRIGE_RUST_PROFILE_ROOT "${IRIGE_RUST_TARGET_DIR}/x86_64-pc-windows-gnu")
+    elseif(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT IRIGE_RUSTC_INFO MATCHES "host: x86_64-pc-windows-msvc")
+        set(IRIGE_CARGO_TARGET_ARGS --target x86_64-pc-windows-msvc)
+        set(IRIGE_RUST_PROFILE_ROOT "${IRIGE_RUST_TARGET_DIR}/x86_64-pc-windows-msvc")
+    endif()
+endif()
+
+if(MSVC)
+    set(IRIGE_CORE_LIB_FILENAME "irige_core.lib")
+else()
+    set(IRIGE_CORE_LIB_FILENAME "libirige_core.a")
+endif()
+
+set(IRIGE_CORE_DEBUG_LIB "${IRIGE_RUST_PROFILE_ROOT}/debug/${IRIGE_CORE_LIB_FILENAME}")
+set(IRIGE_CORE_RELEASE_LIB "${IRIGE_RUST_PROFILE_ROOT}/release/${IRIGE_CORE_LIB_FILENAME}")
+set(IRIGE_CORE_ACTIVE_LIB "${IRIGE_RUST_PROFILE_ROOT}/$<IF:$<CONFIG:Debug>,debug,release>/${IRIGE_CORE_LIB_FILENAME}")
+
+add_custom_target(irige_core_cargo ALL
+    COMMAND "${CARGO_EXECUTABLE}" build
+        --manifest-path "${IRIGE_RUST_MANIFEST}"
+        --target-dir "${IRIGE_RUST_TARGET_DIR}"
+        ${IRIGE_CARGO_TARGET_ARGS}
+        --profile "$<IF:$<CONFIG:Debug>,dev,release>"
+    BYPRODUCTS "${IRIGE_CORE_ACTIVE_LIB}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "Building Rust static library irige_core ($<CONFIG>)"
+    VERBATIM
+)
+
+add_library(irige_core STATIC IMPORTED GLOBAL)
+add_dependencies(irige_core irige_core_cargo)
+set_target_properties(irige_core PROPERTIES
+    IMPORTED_LOCATION "${IRIGE_CORE_RELEASE_LIB}"
+    IMPORTED_LOCATION_DEBUG "${IRIGE_CORE_DEBUG_LIB}"
+    IMPORTED_LOCATION_RELEASE "${IRIGE_CORE_RELEASE_LIB}"
+    IMPORTED_LOCATION_RELWITHDEBINFO "${IRIGE_CORE_RELEASE_LIB}"
+    IMPORTED_LOCATION_MINSIZEREL "${IRIGE_CORE_RELEASE_LIB}"
+)
+
+if(WIN32)
+    target_link_libraries(irige_core INTERFACE
+        ws2_32
+        userenv
+        bcrypt
+        ntdll
+        advapi32
+        kernel32
+    )
+elseif(APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(irige_core INTERFACE
+        "-framework Security"
+        "-framework CoreFoundation"
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+        m
+    )
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(irige_core INTERFACE
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+        m
+    )
+endif()
+
+# ---------------------------------------------------------------------------
+# Third-party C/C++ dependencies
+# ---------------------------------------------------------------------------
+include(FetchContent)
+
+# GLFW 3.4 - Windowing, input, and OpenGL context creation
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG        3.4
+    GIT_SHALLOW    TRUE
+)
+
+# GLM 1.0.1 - Header-only SIMD-friendly 3D math
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG        1.0.1
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glfw glm)
+
+find_package(OpenGL REQUIRED)
+
+# ---------------------------------------------------------------------------
+# Engine executable target
+# ---------------------------------------------------------------------------
+add_executable(irige_engine
+    src/main.cpp
+    src/rhi/gl_loader.cpp
+    src/rhi/renderer.cpp
+    src/world/terrain.cpp
+)
+
+target_include_directories(irige_engine PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(irige_engine PRIVATE
+    irige_core
+    glfw
+    glm::glm
+    OpenGL::GL
+)
+
+if(MSVC)
+    target_compile_options(irige_engine PRIVATE /W4)
+else()
+    target_compile_options(irige_engine PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Copy GLSL shaders next to the compiled executable after every build
+add_custom_command(TARGET irige_engine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        "$<TARGET_FILE_DIR:irige_engine>/shaders"
+    COMMENT "Copying GLSL shaders to build output directory"
+)
