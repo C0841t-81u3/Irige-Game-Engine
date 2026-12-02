@@ -62,7 +62,13 @@ void test_imgui_free(void* ptr, void*) {
 }  // namespace
 
 #if !IRIGE_ASAN_ACTIVE
-void* operator new(std::size_t size) {
+#  if defined(__GNUC__) || defined(__clang__)
+#    define IRIGE_TEST_NOINLINE __attribute__((noinline))
+#  else
+#    define IRIGE_TEST_NOINLINE
+#  endif
+
+IRIGE_TEST_NOINLINE void* operator new(std::size_t size) {
     if (g_track_allocs.load(std::memory_order_relaxed)) {
         g_cpp_new_allocs.fetch_add(1, std::memory_order_relaxed);
     }
@@ -72,22 +78,22 @@ void* operator new(std::size_t size) {
     throw std::bad_alloc();
 }
 
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+IRIGE_TEST_NOINLINE void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
     if (g_track_allocs.load(std::memory_order_relaxed)) {
         g_cpp_new_allocs.fetch_add(1, std::memory_order_relaxed);
     }
     return std::malloc(size == 0 ? 1 : size);
 }
 
-void operator delete(void* ptr) noexcept {
+IRIGE_TEST_NOINLINE void operator delete(void* ptr) noexcept {
     std::free(ptr);
 }
 
-void operator delete(void* ptr, std::size_t) noexcept {
+IRIGE_TEST_NOINLINE void operator delete(void* ptr, std::size_t) noexcept {
     std::free(ptr);
 }
 
-void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+IRIGE_TEST_NOINLINE void operator delete(void* ptr, const std::nothrow_t&) noexcept {
     std::free(ptr);
 }
 #endif
