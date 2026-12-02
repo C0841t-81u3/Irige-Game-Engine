@@ -38,14 +38,20 @@ float sample_highland_height(float x, float z, const HighlandConfig& cfg) noexce
 }
 
 TerrainMesh generate_highland_terrain(const HighlandConfig& cfg) {
-    const std::uint32_t n = std::max<std::uint32_t>(cfg.grid_size, 2u);
+    HighlandConfig safe_cfg = cfg;
+    safe_cfg.grid_size = std::max<std::uint32_t>(cfg.grid_size, 2u);
+    safe_cfg.world_size = std::clamp(cfg.world_size, 16.0f, 4096.0f);
+    safe_cfg.max_height = std::clamp(cfg.max_height, 1.0f, 500.0f);
+    safe_cfg.octaves = std::clamp(cfg.octaves, 1u, 16u);
+
+    const std::uint32_t n = safe_cfg.grid_size;
 
     TerrainMesh mesh;
     mesh.grid_size = n;
-    mesh.world_size = cfg.world_size;
+    mesh.world_size = safe_cfg.world_size;
 
-    const float half = cfg.world_size * 0.5f;
-    const float step = cfg.world_size / static_cast<float>(n - 1);
+    const float half = safe_cfg.world_size * 0.5f;
+    const float step = safe_cfg.world_size / static_cast<float>(n - 1);
 
     mesh.vertices.resize(static_cast<std::size_t>(n) * n);
     mesh.indices.reserve(static_cast<std::size_t>(n - 1) * (n - 1) * 6);
@@ -55,13 +61,13 @@ TerrainMesh generate_highland_terrain(const HighlandConfig& cfg) {
         const float z = -half + static_cast<float>(gz) * step;
         for (std::uint32_t gx = 0; gx < n; ++gx) {
             const float x = -half + static_cast<float>(gx) * step;
-            const float y = sample_highland_height(x, z, cfg);
+            const float y = sample_highland_height(x, z, safe_cfg);
             mesh.vertices[static_cast<std::size_t>(gz) * n + gx].position = glm::vec3{x, y, z};
         }
     }
 
     // 2. Compute central-difference normals & slope/altitude biome weights
-    const float safe_max_height = std::max(cfg.max_height, 0.001f);
+    const float safe_max_height = safe_cfg.max_height;
     for (std::uint32_t gz = 0; gz < n; ++gz) {
         const std::uint32_t zm = (gz > 0) ? (gz - 1) : 0;
         const std::uint32_t zp = (gz + 1 < n) ? (gz + 1) : (n - 1);

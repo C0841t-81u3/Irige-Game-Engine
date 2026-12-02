@@ -66,9 +66,15 @@ struct TerrainSettings {
     std::uint32_t octaves{4u};
 };
 
+struct SceneSnapshotEntry {
+    NodeId id{kInvalidNodeId};
+    Transform transform{};
+    bool active{true};
+};
+
 /// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
 struct SceneSnapshot {
-    std::array<Transform, kMaxSceneNodes> transforms{};
+    std::array<SceneSnapshotEntry, kMaxSceneNodes> entries{};
     std::size_t count{0};
     SunSettings sun{};
     float camera_fov{55.0f};
@@ -103,8 +109,12 @@ public:
     [[nodiscard]] TerrainSettings& terrain() noexcept { return terrain_; }
     [[nodiscard]] const TerrainSettings& terrain() const noexcept { return terrain_; }
 
+    [[nodiscard]] glm::mat4 world_matrix(NodeId id) const noexcept;
+
     void sync_from_camera(const Camera& cam) noexcept;
     void sync_to_camera(Camera& cam) const noexcept;
+    void sync_to_sun_from_node() noexcept;
+    void sync_from_sun_to_node() noexcept;
 
     [[nodiscard]] SceneSnapshot capture_snapshot(const Camera& cam) const noexcept;
     void restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept;

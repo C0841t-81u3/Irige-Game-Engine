@@ -69,6 +69,7 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     terrain_ = {};
     terrain_.quality = initial_quality;
 
+    root_id_ = kInvalidNodeId;
     root_id_ = add_node("Root", NodeType::Root, kInvalidNodeId);
     camera_node_id_ = add_node("MainCamera", NodeType::Camera, root_id_);
     if (SceneNode* cam = find_node(camera_node_id_)) {
@@ -79,7 +80,7 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     sun_node_id_ = add_node("SunLight", NodeType::DirectionalLight, root_id_);
     if (SceneNode* sun_node = find_node(sun_node_id_)) {
         sun_node->transform.position = glm::vec3{0.0f, 60.0f, 0.0f};
-        sun_node->transform.rotation_deg = glm::vec3{-sun_.elevation_deg, glm::degrees(sun_.azimuth_rad), 0.0f};
+        sync_from_sun_to_node();
     }
 
     terrain_node_id_ = add_node("Terrain", NodeType::Terrain, root_id_);
@@ -89,10 +90,17 @@ NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) n
     if (count_ >= kMaxSceneNodes) {
         return kInvalidNodeId;
     }
+    if (type == NodeType::Root && root_id_ != kInvalidNodeId) {
+        return kInvalidNodeId;
+    }
 
     NodeId resolved_parent = parent_id;
-    if (type != NodeType::Root && resolved_parent == kInvalidNodeId) {
-        resolved_parent = root_id_;
+    if (type != NodeType::Root) {
+        if (resolved_parent == kInvalidNodeId || find_node(resolved_parent) == nullptr) {
+            resolved_parent = root_id_;
+        }
+    } else {
+        resolved_parent = kInvalidNodeId;
     }
 
     SceneNode& node = nodes_[count_++];
@@ -194,6 +202,30 @@ const SceneNode* Scene::find_node_by_name(std::string_view name) const noexcept 
     return nullptr;
 }
 
+glm::mat4 Scene::world_matrix(NodeId id) const noexcept {
+    const SceneNode* node = find_node(id);
+    if (!node) {
+        return glm::mat4(1.0f);
+    }
+
+    std::array<const SceneNode*, kMaxSceneNodes> chain{};
+    std::size_t depth = 0;
+    const SceneNode* curr = node;
+    while (curr && depth < kMaxSceneNodes) {
+        chain[depth++] = curr;
+        if (curr->parent_id == kInvalidNodeId || curr->parent_id == curr->id) {
+            break;
+        }
+        curr = find_node(curr->parent_id);
+    }
+
+    glm::mat4 world(1.0f);
+    for (std::size_t i = depth; i > 0; --i) {
+        world = world * chain[i - 1]->transform.matrix();
+    }
+    return world;
+}
+
 void Scene::sync_from_camera(const Camera& cam) noexcept {
     if (SceneNode* node = find_node(camera_node_id_)) {
         node->transform.position = cam.position;
@@ -210,11 +242,36 @@ void Scene::sync_to_camera(Camera& cam) const noexcept {
     }
 }
 
+void Scene::sync_to_sun_from_node() noexcept {
+    if (const SceneNode* sun_node = find_node(sun_node_id_)) {
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        if (std::isfinite(sun_node->transform.rotation_deg.y)) {
+            float rad = std::fmod(glm::radians(sun_node->transform.rotation_deg.y), kTwoPi);
+            if (rad < 0.0f) {
+                rad += kTwoPi;
+            }
+            sun_.azimuth_rad = rad;
+        }
+        if (std::isfinite(sun_node->transform.rotation_deg.x)) {
+            sun_.elevation_deg = std::clamp(-sun_node->transform.rotation_deg.x, -89.0f, 89.0f);
+        }
+    }
+}
+
+void Scene::sync_from_sun_to_node() noexcept {
+    if (SceneNode* sun_node = find_node(sun_node_id_)) {
+        sun_node->transform.rotation_deg.x = -sun_.elevation_deg;
+        sun_node->transform.rotation_deg.y = glm::degrees(sun_.azimuth_rad);
+    }
+}
+
 SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
     SceneSnapshot snap{};
     snap.count = count_;
     for (std::size_t i = 0; i < count_; ++i) {
-        snap.transforms[i] = nodes_[i].transform;
+        snap.entries[i].id = nodes_[i].id;
+        snap.entries[i].transform = nodes_[i].transform;
+        snap.entries[i].active = nodes_[i].active;
     }
     snap.sun = sun_;
     snap.camera_fov = cam.fov_deg;
@@ -222,13 +279,16 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
 }
 
 void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
-    const std::size_t limit = std::min(count_, snap.count);
-    for (std::size_t i = 0; i < limit; ++i) {
-        nodes_[i].transform = snap.transforms[i];
+    for (std::size_t i = 0; i < snap.count; ++i) {
+        if (SceneNode* node = find_node(snap.entries[i].id)) {
+            node->transform = snap.entries[i].transform;
+            node->active = snap.entries[i].active;
+        }
     }
     sun_ = snap.sun;
     cam.fov_deg = snap.camera_fov;
     sync_to_camera(cam);
+    sync_from_sun_to_node();
 }
 
 }  // namespace irige::scene
