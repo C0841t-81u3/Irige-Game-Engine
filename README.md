@@ -8,32 +8,46 @@ Irige combines three layers where each language plays to its strengths:
 
 ```
 +-------------------------------------------------------------------+
-|  Application & World Systems (C++20)                              |
-|  src/main.cpp, src/core/, src/scene/, src/world/, src/rhi/        |
+|  Editor, Application & World Systems (C++20)                      |
+|  src/main.cpp, src/editor/, src/scene/, src/world/, src/rhi/      |
 +---------------------------------+---------------------------------+
-                                  | Zero-overhead C ABI boundary
-                                  v
-+-------------------------------------------------------------------+
-|  Stable C11 FFI Surface (include/irige/c_api.h)                   |
-|  POD structs, deterministic hashes/noise, telemetry, plugins      |
-+---------------------------------+---------------------------------+
-                                  | Static linking (irige_core)
-                                  v
-+-------------------------------------------------------------------+
-|  Memory-Safe Core Crate (Rust — crates/irige_core)                |
-|  crate-type = ["staticlib"], panic-free deterministic math & core |
-+-------------------------------------------------------------------+
+                                  | Zero-overhead C11 ABI boundary
+          +-----------------------+-----------------------+
+          v                                               v
++-----------------------------------+   +---------------------------+
+| Core C11 FFI Surface              |   | Native Script C11 ABI     |
+| include/irige/c_api.h             |   | include/irige/script_api.h|
+| Deterministic noise, telemetry    |   | Hot-reload Rust & C++20   |
++-----------------+-----------------+   +-------------+-------------+
+                  | Static linking                    | Shadow-copied
+                  v (irige_core)                      v .so / .dll / .dylib
++-----------------------------------+   +---------------------------+
+| Memory-Safe Core Crate (Rust)     |   | Native Script Libraries   |
+| crates/irige_core                 |   | examples/scripts/*        |
++-----------------------------------+   +---------------------------+
 ```
 
 ### Stage 1 Foundation
 - **Rust Core Static Library (`crates/irige_core`)**: Memory-safe, race-free deterministic noise, integer hashing, heightfield evaluation, and engine/telemetry probes compiled via Cargo as a `staticlib`.
-- **C11 ABI (`include/irige/c_api.h`)**: Zero-overhead, strictly C11-compatible ABI connecting Rust, C++20, and future native plugins or scripting runtimes.
-- **Zero-Allocation Frame Arena (`src/core/arena.hpp`)**: 16 MB pre-allocated linear bump allocator reset in $O(1)$ per frame with alignment guards and peak usage tracking.
+- **C11 ABI (`include/irige/c_api.h`)**: Zero-overhead, strictly C11-compatible ABI connecting Rust, C++20, and native extensions.
+- **Zero-Allocation Frame Arena (`src/core/arena.hpp`)**: 16 MB pre-allocated linear bump allocator reset in $O(1)$ per frame with address alignment guards and peak usage tracking.
 - **Fixed-Timestep Loop (`src/core/timer.hpp`)**: Decoupled 60 Hz simulation stepping with hitch clamping and Rust-backed EMA FPS/frame-time telemetry.
-- **Scalable RHI (`src/rhi/`)**: Abstract `IRenderer` hardware boundary architected for a drop-in **Vulkan** backend alongside the Stage 1 **OpenGL 4.5 Core DSA** backend (`glNamedBufferStorage`, immutable vertex/index buffers, zero external GLAD generator needed).
-- **Procedural Alpine Highland Terrain (`src/world/terrain.*`)**: Deterministic ridged FBM + terraced mesa plateaus powered by `irige_core` over the C11 ABI, central-difference normals, slope/altitude material blending, and quality tiers (`Low` to `Ultra`) scaling from integrated to flagship GPUs.
+- **Scalable RHI (`src/rhi/`)**: Abstract `IRenderer` boundary with an **OpenGL 4.5 Core DSA** backend (`glNamedBufferStorage`, immutable vertex/index buffers, zero external GLAD generator needed).
+- **Procedural Highland Terrain (`src/world/terrain.*`)**: Deterministic ridged FBM + terraced mesa plateaus powered by `irige_core` over the C11 ABI, central-difference normals, slope/altitude material blending, and quality tiers (`Low` to `Ultra`).
 - **Cook-Torrance PBR Shaders (`shaders/pbr_terrain.*`)**: GGX normal distribution, Smith geometry, Schlick Fresnel, hemisphere sky/ground ambient lighting, exponential depth fog, and ACES filmic tone mapping.
-- **3D Perspective Camera (`src/scene/camera.hpp`)**: Smooth WASD + mouse look + terrain collision clamping.
+
+### Stage 2 Editor UI & Hot-Reloadable Native Scripting
+- **Dear ImGui (Docking Branch) Workspace (`src/editor/`)**: Sleek dark Godot-inspired slate/blue theme with a full-window dockspace, top simulation toolbar (`Play / Pause / Stop`, `Reload Scripts`, `Wireframe / Shaded` toggle, live `FPS / ms / VRAM-est / Arena bytes` pill), and 4 default docked panels:
+  - **Scene Tree**: Hierarchical node list (`Root`, `MainCamera`, `SunLight`, `Terrain`) with `+ Add Node` and click-to-select.
+  - **3D Viewport**: Live offscreen OpenGL 4.5 DSA Framebuffer Object (`src/rhi/framebuffer.*`) that resizes dynamically with panel dimensions; isolated mouse-look and WASD fly navigation activate only when hovered/focused.
+  - **Inspector**: Context-sensitive controls for node `Transform`, `Camera` FOV/fly speed, `Sun` azimuth/elevation/intensity/color, `Fog` density, `Terrain` generator parameters with `Regenerate`, and attached Native Script status.
+  - **Asset Browser & Output Console**: Tabbed bottom dock with cached zero-allocation file navigation (double-click `.so`/`.dll`/`.dylib` to attach) and a scrollable ring-buffer log console (`INFO`, `WARN`, `ERROR`).
+- **Native Rust & C++20 Hot-Reload Scripting (`include/irige/script_api.h`, `src/scripting/`)**:
+  - Stable C11 `IrigeScriptVTable` (`on_ready`, `on_update(dt)`, `on_shutdown`) + `IrigeEngineAPI` callbacks for logging, node lookup/transforms, and sun angle.
+  - Cross-platform `NativeScriptHost` (`dlopen`/`dlsym` on Linux/macOS, `LoadLibraryW`/`GetProcAddress` on Windows) using shadow-copied temp binaries so scripts can be recompiled and reloaded live while the editor runs.
+  - Working example scripts in both languages:
+    - `examples/scripts/rust_day_cycle` (Rust `cdylib` smoothly animating the sun azimuth)
+    - `examples/scripts/cpp_camera_bob` (C++20 shared library smoothly oscillating node/camera elevation)
 
 ## Prerequisites
 
@@ -42,7 +56,7 @@ Irige combines three layers where each language plays to its strengths:
 - **Rust toolchain** (`cargo` & `rustc` via [rustup](https://rustup.rs))
 - **C++20 / C11 compiler**: GCC 12+, Clang 15+, MSVC 2022+, or MinGW-w64
 
-CMake automatically locates `cargo`, builds `crates/irige_core`, and fetches GLFW 3.4 and GLM 1.0.1.
+CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, and Dear ImGui (`docking`).
 
 > **Linux note:** Ensure X11/Wayland and OpenGL development headers are installed:
 > ```bash
@@ -63,34 +77,41 @@ cmake -B build-debug -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-debug --config Debug
 ```
 
-### Run Rust Core Unit Tests
+### Run Unit & Integration Tests
 ```bash
 cargo test --manifest-path crates/irige_core/Cargo.toml
+ctest --test-dir build --output-on-failure
 ```
 
-### Launch Engine
+### Launch Editor
 - **Linux:** `./build/irige_engine`
 - **Windows (MSVC):** `.\build\Release\irige_engine.exe`
 - **Windows (MinGW):** `.\build\irige_engine.exe`
 
-Optional quality preset flag (`low`, `medium`, `high`, `ultra`; defaults to `medium`):
+Optional flags:
 ```bash
 ./build/irige_engine --quality high
 ```
 
-## Controls
-- `W A S D` — Move horizontally (`Shift` to sprint)
-- `E / Q` — Move up / down
-- `Mouse` — Look around (`Scroll` adjusts FOV)
-- `Left / Right Arrow` — Rotate sun azimuth
-- `F1` — Toggle wireframe view
-- `F2` — Cycle terrain detail preset (`Low` -> `Medium` -> `High` -> `Ultra`)
-- `Tab` — Lock / unlock mouse cursor
-- `Esc` — Quit
+### Live Hot-Reload Workflow
+1. Launch the editor and click **Play** in the top toolbar (`SunLight` runs `rust_day_cycle` and `MainCamera` runs `cpp_camera_bob`).
+2. Edit either `examples/scripts/rust_day_cycle/src/lib.rs` or `examples/scripts/cpp_camera_bob/camera_bob.cpp`.
+3. Rebuild the scripts while the editor remains open:
+   ```bash
+   cmake --build build --target rust_day_cycle_script cpp_camera_bob
+   ```
+4. Click **Reload Scripts** in the toolbar to immediately hot-swap the updated native library.
+
+## Editor Controls
+- `Right-Click + Drag` (inside **3D Viewport**) — Look / orbit camera
+- `W A S D` + `E / Q` (with Viewport hovered/focused) — Fly navigation (`Shift` to sprint)
+- `Scroll` (over **3D Viewport**) — Adjust camera FOV
+- `Left / Right Arrow` (with Viewport hovered/focused) — Rotate sun azimuth
+- `F1` — Toggle wireframe / shaded rendering
+- `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 2:** Archetype Structure-of-Arrays (SoA) ECS, GPU-driven indirect instancing (`glMultiDrawElementsIndirect`), and frustum/occlusion culling.
-- **Stage 3:** Cascaded shadow maps, glTF 2.0 skeletal animation, spatial physics/collision integration, and native plugin API over `irige/c_api.h`.
+- **Stage 3:** Archetype Structure-of-Arrays (SoA) ECS, GPU-driven indirect instancing (`glMultiDrawElementsIndirect`), cascaded shadow maps, and glTF 2.0 scene import.
 - **Stage 4:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
