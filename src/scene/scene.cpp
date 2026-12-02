@@ -29,6 +29,7 @@ const char* node_type_label(NodeType type) noexcept {
         case NodeType::Camera:           return "Camera3D";
         case NodeType::DirectionalLight: return "SunLight";
         case NodeType::Terrain:          return "Terrain";
+        case NodeType::EntitySwarm:      return "EntitySwarm";
     }
     return "Node3D";
 }
@@ -68,6 +69,7 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     sun_ = {};
     terrain_ = {};
     terrain_.quality = initial_quality;
+    swarm_ = {};
 
     root_id_ = kInvalidNodeId;
     root_id_ = add_node("Root", NodeType::Root, kInvalidNodeId);
@@ -84,6 +86,7 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     }
 
     terrain_node_id_ = add_node("Terrain", NodeType::Terrain, root_id_);
+    swarm_node_id_ = add_node("EntitySwarm", NodeType::EntitySwarm, root_id_);
 }
 
 NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) noexcept {
@@ -115,7 +118,8 @@ NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) n
 }
 
 bool Scene::remove_node(NodeId id) noexcept {
-    if (id == kInvalidNodeId || id == root_id_ || id == camera_node_id_ || id == sun_node_id_ || id == terrain_node_id_) {
+    if (id == kInvalidNodeId || id == root_id_ || id == camera_node_id_ ||
+        id == sun_node_id_ || id == terrain_node_id_ || id == swarm_node_id_) {
         return false;
     }
 
@@ -274,6 +278,7 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
         snap.entries[i].active = nodes_[i].active;
     }
     snap.sun = sun_;
+    snap.swarm = swarm_;
     snap.camera_fov = cam.fov_deg;
     return snap;
 }
@@ -286,6 +291,7 @@ void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
         }
     }
     sun_ = snap.sun;
+    swarm_ = snap.swarm;
     cam.fov_deg = snap.camera_fov;
     sync_to_camera(cam);
     sync_from_sun_to_node();

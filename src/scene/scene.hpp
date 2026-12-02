@@ -24,6 +24,7 @@ enum class NodeType : std::uint8_t {
     Camera,
     DirectionalLight,
     Terrain,
+    EntitySwarm,
 };
 
 [[nodiscard]] const char* node_type_label(NodeType type) noexcept;
@@ -66,6 +67,13 @@ struct TerrainSettings {
     std::uint32_t octaves{4u};
 };
 
+struct SwarmSettings {
+    std::uint32_t entity_count{10000u};
+    bool frustum_culling{true};
+    float sim_speed{1.0f};
+    std::uint32_t spawn_seed{2026u};
+};
+
 struct SceneSnapshotEntry {
     NodeId id{kInvalidNodeId};
     Transform transform{};
@@ -77,6 +85,7 @@ struct SceneSnapshot {
     std::array<SceneSnapshotEntry, kMaxSceneNodes> entries{};
     std::size_t count{0};
     SunSettings sun{};
+    SwarmSettings swarm{};
     float camera_fov{55.0f};
 };
 
@@ -103,11 +112,14 @@ public:
     [[nodiscard]] NodeId camera_node_id() const noexcept { return camera_node_id_; }
     [[nodiscard]] NodeId sun_node_id() const noexcept { return sun_node_id_; }
     [[nodiscard]] NodeId terrain_node_id() const noexcept { return terrain_node_id_; }
+    [[nodiscard]] NodeId swarm_node_id() const noexcept { return swarm_node_id_; }
 
     [[nodiscard]] SunSettings& sun() noexcept { return sun_; }
     [[nodiscard]] const SunSettings& sun() const noexcept { return sun_; }
     [[nodiscard]] TerrainSettings& terrain() noexcept { return terrain_; }
     [[nodiscard]] const TerrainSettings& terrain() const noexcept { return terrain_; }
+    [[nodiscard]] SwarmSettings& swarm() noexcept { return swarm_; }
+    [[nodiscard]] const SwarmSettings& swarm() const noexcept { return swarm_; }
 
     [[nodiscard]] glm::mat4 world_matrix(NodeId id) const noexcept;
 
@@ -131,9 +143,11 @@ private:
     NodeId camera_node_id_{kInvalidNodeId};
     NodeId sun_node_id_{kInvalidNodeId};
     NodeId terrain_node_id_{kInvalidNodeId};
+    NodeId swarm_node_id_{kInvalidNodeId};
 
     SunSettings sun_{};
     TerrainSettings terrain_{};
+    SwarmSettings swarm_{};
 };
 
 }  // namespace irige::scene

@@ -8,8 +8,11 @@
 #include "core/arena.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
+#include "irige/c_api.h"
 #include "irige/script_api.h"
 #include "rhi/framebuffer.hpp"
+#include "rhi/instanced_pass.hpp"
+#include "rhi/mesh_library.hpp"
 #include "rhi/renderer.hpp"
 #include "scene/camera.hpp"
 #include "scene/scene.hpp"
@@ -60,6 +63,7 @@ public:
     void stop_play_mode();
     void reload_scripts();
     void set_wireframe(bool enabled) noexcept;
+    void respawn_swarm();
 
     [[nodiscard]] bool is_wireframe() const noexcept { return wireframe_; }
     [[nodiscard]] scene::Scene& scene() noexcept { return scene_; }
@@ -70,6 +74,11 @@ public:
     [[nodiscard]] const rhi::Framebuffer& viewport_framebuffer() const noexcept { return viewport_fbo_; }
     [[nodiscard]] scripting::NativeScriptHost& script_host() noexcept { return script_host_; }
     [[nodiscard]] const scripting::NativeScriptHost& script_host() const noexcept { return script_host_; }
+    [[nodiscard]] IrigeEcsWorld* ecs_world() noexcept { return ecs_world_; }
+    [[nodiscard]] const IrigeEcsWorld* ecs_world() const noexcept { return ecs_world_; }
+    [[nodiscard]] std::uint32_t last_draw_calls() const noexcept { return last_draw_calls_; }
+    [[nodiscard]] std::uint32_t last_visible_entities() const noexcept { return last_visible_entities_; }
+    [[nodiscard]] std::uint32_t last_total_entities() const noexcept { return last_total_entities_; }
     [[nodiscard]] SimulationState simulation_state() const noexcept { return sim_state_; }
     [[nodiscard]] scene::NodeId selected_node_id() const noexcept { return selected_node_id_; }
     void select_node(scene::NodeId id) noexcept { selected_node_id_ = id; }
@@ -97,6 +106,8 @@ private:
     static int api_set_node_transform(void* ctx, IrigeNodeId node_id, const IrigeTransform* transform);
     static float api_get_sun_angle(void* ctx);
     static void api_set_sun_angle(void* ctx, float angle_radians);
+    static std::uint32_t api_get_entity_count(void* ctx);
+    static std::uint32_t api_spawn_swarm(void* ctx, std::uint32_t count);
 
     GLFWwindow* window_{nullptr};
     rhi::IRenderer* renderer_{nullptr};
@@ -117,6 +128,14 @@ private:
     std::uint32_t added_node_counter_{1};
 
     rhi::Framebuffer viewport_fbo_{};
+    rhi::MeshLibrary mesh_library_{};
+    rhi::InstancedPass instanced_pass_{};
+    IrigeEcsWorld* ecs_world_{nullptr};
+    IrigeEcsWorld* ecs_play_snapshot_{nullptr};
+    std::uint32_t last_draw_calls_{0};
+    std::uint32_t last_visible_entities_{0};
+    std::uint32_t last_total_entities_{0};
+
     scripting::NativeScriptHost script_host_{};
     ConsoleLog console_{};
 

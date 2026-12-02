@@ -1,6 +1,7 @@
 #include "editor/editor_app.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -45,7 +46,8 @@ bool is_core_scene_node(const scene::Scene& scene, scene::NodeId id) noexcept {
     return id == scene.root_id() ||
            id == scene.camera_node_id() ||
            id == scene.sun_node_id() ||
-           id == scene.terrain_node_id();
+           id == scene.terrain_node_id() ||
+           id == scene.swarm_node_id();
 }
 
 const char* node_badge(scene::NodeType type) noexcept {
@@ -54,9 +56,52 @@ const char* node_badge(scene::NodeType type) noexcept {
         case scene::NodeType::Camera:           return "[Cam]";
         case scene::NodeType::DirectionalLight: return "[Sun]";
         case scene::NodeType::Terrain:          return "[Mesh]";
+        case scene::NodeType::EntitySwarm:      return "[Swarm]";
         case scene::NodeType::Empty:            return "[Node]";
     }
     return "[Node]";
+}
+
+std::string resolve_shader_file(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root,
+    std::string_view rel_path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p1 = exe_dir / rel_path;
+    if (fs::exists(p1, ec)) {
+        return p1.string();
+    }
+    const fs::path p2 = project_root / rel_path;
+    if (fs::exists(p2, ec)) {
+        return p2.string();
+    }
+    return fs::path(rel_path).string();
+}
+
+void extract_frustum_planes(const glm::mat4& vp, float out_planes[24]) noexcept {
+    const glm::vec4 row0{vp[0][0], vp[1][0], vp[2][0], vp[3][0]};
+    const glm::vec4 row1{vp[0][1], vp[1][1], vp[2][1], vp[3][1]};
+    const glm::vec4 row2{vp[0][2], vp[1][2], vp[2][2], vp[3][2]};
+    const glm::vec4 row3{vp[0][3], vp[1][3], vp[2][3], vp[3][3]};
+
+    const glm::vec4 raw[6] = {
+        row3 + row0,  // Left
+        row3 - row0,  // Right
+        row3 + row1,  // Bottom
+        row3 - row1,  // Top
+        row3 + row2,  // Near
+        row3 - row2,  // Far
+    };
+
+    for (int i = 0; i < 6; ++i) {
+        const float len = glm::length(glm::vec3(raw[i]));
+        const glm::vec4 norm = (len > 1e-6f) ? (raw[i] / len) : glm::vec4{0.0f, 1.0f, 0.0f, 0.0f};
+        out_planes[i * 4 + 0] = norm.x;
+        out_planes[i * 4 + 1] = norm.y;
+        out_planes[i * 4 + 2] = norm.z;
+        out_planes[i * 4 + 3] = norm.w;
+    }
 }
 
 ImVec4 status_color(scripting::ScriptStatus status) noexcept {
@@ -104,6 +149,26 @@ bool EditorApp::init(
 
     regenerate_terrain();
 
+    if (!mesh_library_.create()) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to create static mesh megabuffer");
+        return false;
+    }
+
+    const std::string inst_vert = resolve_shader_file(exe_dir_, project_root_, "shaders/pbr_instanced.vert");
+    const std::string inst_frag = resolve_shader_file(exe_dir_, project_root_, "shaders/pbr_instanced.frag");
+    if (!instanced_pass_.init(inst_vert, inst_frag)) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize GPU indirect instanced pass");
+        return false;
+    }
+
+    ecs_world_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+    ecs_play_snapshot_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+    if (!ecs_world_ || !ecs_play_snapshot_) {
+        log_message(IRIGE_LOG_ERROR, "[ECS] Failed to allocate Rust SoA ECS worlds");
+        return false;
+    }
+    respawn_swarm();
+
     const IrigeEngineAPI engine_api{
         this,
         &EditorApp::api_log,
@@ -112,6 +177,8 @@ bool EditorApp::init(
         &EditorApp::api_set_node_transform,
         &EditorApp::api_get_sun_angle,
         &EditorApp::api_set_sun_angle,
+        &EditorApp::api_get_entity_count,
+        &EditorApp::api_spawn_swarm,
     };
     script_host_.init(engine_api, exe_dir_);
     attach_default_example_scripts();
@@ -163,7 +230,7 @@ bool EditorApp::init(
     log_message(IRIGE_LOG_INFO, buf);
     std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
     log_message(IRIGE_LOG_INFO, buf);
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 2 workspace ready. Press Play to run Rust & C++20 scripts.");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 3 workspace ready (Rust SoA ECS + GPU Indirect Instancing).");
     return true;
 }
 
@@ -172,7 +239,18 @@ void EditorApp::shutdown() noexcept {
         stop_play_mode();
     }
     script_host_.shutdown();
+    instanced_pass_.shutdown();
+    mesh_library_.destroy();
     viewport_fbo_.destroy();
+
+    if (ecs_play_snapshot_) {
+        irige_ecs_destroy(ecs_play_snapshot_);
+        ecs_play_snapshot_ = nullptr;
+    }
+    if (ecs_world_) {
+        irige_ecs_destroy(ecs_world_);
+        ecs_world_ = nullptr;
+    }
 
     if (imgui_initialized_) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -281,6 +359,45 @@ void EditorApp::api_set_sun_angle(void* ctx, float angle_radians) {
     self->scene_.sync_from_sun_to_node();
 }
 
+std::uint32_t EditorApp::api_get_entity_count(void* ctx) {
+    const auto* self = static_cast<const EditorApp*>(ctx);
+    return (self && self->ecs_world_) ? irige_ecs_count(self->ecs_world_) : 0u;
+}
+
+std::uint32_t EditorApp::api_spawn_swarm(void* ctx, std::uint32_t count) {
+    auto* self = static_cast<EditorApp*>(ctx);
+    if (!self || !self->ecs_world_) {
+        return 0u;
+    }
+    self->scene_.swarm().entity_count = std::min(count, static_cast<std::uint32_t>(IRIGE_ECS_MAX_ENTITIES));
+    self->respawn_swarm();
+    return irige_ecs_count(self->ecs_world_);
+}
+
+void EditorApp::respawn_swarm() {
+    if (!ecs_world_) {
+        return;
+    }
+    const auto& ts = scene_.terrain();
+    auto& sw = scene_.swarm();
+    sw.entity_count = std::min(sw.entity_count, static_cast<std::uint32_t>(IRIGE_ECS_MAX_ENTITIES));
+
+    const std::uint32_t spawned = irige_ecs_spawn_grid(
+        ecs_world_,
+        sw.entity_count,
+        ts.world_size,
+        ts.max_height,
+        ts.seed,
+        ts.octaves,
+        sw.spawn_seed);
+    last_total_entities_ = spawned;
+
+    char msg[160];
+    std::snprintf(msg, sizeof(msg), "[ECS] Spawned %u SoA entities across terrain (seed=%u)",
+                  spawned, sw.spawn_seed);
+    log_message(IRIGE_LOG_INFO, msg);
+}
+
 void EditorApp::regenerate_terrain() {
     const auto& ts = scene_.terrain();
     world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
@@ -291,6 +408,10 @@ void EditorApp::regenerate_terrain() {
     const world::TerrainMesh mesh = world::generate_highland_terrain(cfg);
     renderer_->upload_terrain(mesh.as_view());
     terrain_dirty_ = false;
+
+    if (ecs_world_) {
+        irige_ecs_step(ecs_world_, 0.0f, ts.world_size * 0.45f, 0.0f, ts.world_size, ts.max_height, ts.seed);
+    }
 
     char msg[192];
     std::snprintf(msg, sizeof(msg),
@@ -348,6 +469,9 @@ void EditorApp::enter_play_mode() {
         scene_.sync_from_camera(camera_);
         play_snapshot_ = scene_.capture_snapshot(camera_);
         has_play_snapshot_ = true;
+        if (ecs_world_ && ecs_play_snapshot_) {
+            irige_ecs_copy(ecs_play_snapshot_, ecs_world_);
+        }
         script_host_.start_all(scene_);
         sim_state_ = SimulationState::Playing;
         log_message(IRIGE_LOG_INFO, "[Simulation] Play started");
@@ -378,6 +502,10 @@ void EditorApp::stop_play_mode() {
     if (has_play_snapshot_) {
         scene_.restore_snapshot(play_snapshot_, camera_);
         has_play_snapshot_ = false;
+    }
+    if (ecs_world_ && ecs_play_snapshot_) {
+        irige_ecs_copy(ecs_world_, ecs_play_snapshot_);
+        last_total_entities_ = irige_ecs_count(ecs_world_);
     }
     for (const auto& node : scene_.nodes()) {
         script_host_.set_node_active(node.id, node.active, false, false);
@@ -543,14 +671,14 @@ void EditorApp::draw_top_toolbar(const core::LinearArena& frame_arena, const cor
     }
 
     // Live telemetry pill on the right (zero heap allocations)
-    const double total_vram_mb =
-        static_cast<double>(renderer_->vram_bytes() + viewport_fbo_.vram_bytes()) / (1024.0 * 1024.0);
-    char pill_buf[160];
+    char pill_buf[192];
     std::snprintf(pill_buf, sizeof(pill_buf),
-                  "%.0f FPS  |  %.2f ms  |  VRAM-est: %.1f MB  |  Arena: %zu B",
+                  "%.0f FPS  |  %.2f ms  |  Draws: %u  |  %u / %u Entities  |  Arena: %zu B",
                   timer.smoothed_fps(),
                   timer.smoothed_ms(),
-                  total_vram_mb,
+                  last_draw_calls_,
+                  last_visible_entities_,
+                  last_total_entities_,
                   frame_arena.used_bytes());
 
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -788,6 +916,47 @@ void EditorApp::draw_inspector_panel() {
         }
     }
 
+    if (node->id == scene_.swarm_node_id()) {
+        if (ImGui::CollapsingHeader("Entity Swarm (Rust SoA ECS)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& sw = scene_.swarm();
+            int count_i = static_cast<int>(sw.entity_count);
+            if (ImGui::SliderInt("Entity Count", &count_i, 0, static_cast<int>(IRIGE_ECS_MAX_ENTITIES))) {
+                sw.entity_count = static_cast<std::uint32_t>(std::max(0, count_i));
+                respawn_swarm();
+            }
+
+            if (ImGui::Button("1K")) {
+                sw.entity_count = 1000u;
+                respawn_swarm();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("5K")) {
+                sw.entity_count = 5000u;
+                respawn_swarm();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("10K")) {
+                sw.entity_count = 10000u;
+                respawn_swarm();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Respawn")) {
+                respawn_swarm();
+            }
+
+            ImGui::Checkbox("Frustum Culling", &sw.frustum_culling);
+            ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx");
+
+            ImGui::TextColored(
+                theme::kTextMuted,
+                "Visible: %u / %u  |  Draws: %u  |  GPU SSBO: %.2f MB",
+                last_visible_entities_,
+                last_total_entities_,
+                last_draw_calls_,
+                static_cast<double>(instanced_pass_.vram_bytes() + mesh_library_.vram_bytes()) / (1024.0 * 1024.0));
+        }
+    }
+
     if (ImGui::CollapsingHeader("Native Script", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (ImGui::Checkbox("Script Enabled", &node->script_enabled)) {
             script_host_.sync_node(node->id, node->script_path, node->script_enabled,
@@ -869,6 +1038,20 @@ void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_contr
         }
 
         if (sim_state_ == SimulationState::Playing) {
+            const scene::SceneNode* swarm_node = scene_.find_node(scene_.swarm_node_id());
+            const bool swarm_active = !swarm_node || swarm_node->active;
+            if (swarm_active && ecs_world_) {
+                const auto& ts = scene_.terrain();
+                const auto& sw = scene_.swarm();
+                irige_ecs_step(
+                    ecs_world_,
+                    fdt,
+                    ts.world_size * 0.45f,
+                    sw.sim_speed,
+                    ts.world_size,
+                    ts.max_height,
+                    ts.seed);
+            }
             script_host_.update_all(fdt);
         }
     }
@@ -881,6 +1064,9 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
 
     if (!vp_open) {
         viewport_looking_ = false;
+        last_draw_calls_ = 0u;
+        last_visible_entities_ = 0u;
+        last_total_entities_ = ecs_world_ ? irige_ecs_count(ecs_world_) : 0u;
         step_simulation(timer, false);
         ImGui::End();
         return;
@@ -927,7 +1113,7 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
 
     step_simulation(timer, allow_camera_controls);
 
-    // Render PBR terrain into the offscreen FBO (zero per-frame heap allocations)
+    // Render PBR terrain + indirect instanced ECS swarm into the offscreen FBO (zero per-frame heap allocations)
     auto frame_slot = frame_arena.alloc_array<rhi::FrameUniforms>(1);
     if (!frame_slot.empty()) {
         auto& frame = frame_slot[0];
@@ -944,13 +1130,53 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
         frame.sun_color = sun_active ? scene_.sun().hdr_radiance() : glm::vec3(0.0f);
         frame.fog_density = scene_.sun().fog_density;
 
+        const scene::SceneNode* swarm_node = scene_.find_node(scene_.swarm_node_id());
+        const bool swarm_active = !swarm_node || swarm_node->active;
+        const std::uint32_t total_entities = ecs_world_ ? irige_ecs_count(ecs_world_) : 0u;
+        std::uint32_t visible_entities = 0u;
+
+        std::span<IrigeInstanceData> inst_staging;
+        std::span<rhi::DrawElementsIndirectCommand> cmd_staging;
+        std::array<IrigeDrawBucket, rhi::InstancedPass::kMeshBuckets> buckets{};
+
+        if (swarm_active && total_entities > 0 && instanced_pass_.is_valid() && mesh_library_.is_valid()) {
+            inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
+            cmd_staging = frame_arena.alloc_array<rhi::DrawElementsIndirectCommand>(rhi::InstancedPass::kMeshBuckets);
+            if (!inst_staging.empty() && !cmd_staging.empty()) {
+                float frustum_planes[24]{};
+                extract_frustum_planes(frame.view_proj, frustum_planes);
+                visible_entities = irige_ecs_cull_and_pack(
+                    ecs_world_,
+                    frustum_planes,
+                    scene_.swarm().frustum_culling ? 1u : 0u,
+                    inst_staging.data(),
+                    static_cast<std::uint32_t>(inst_staging.size()),
+                    buckets.data(),
+                    static_cast<std::uint32_t>(buckets.size()));
+            }
+        }
+
+        std::uint32_t draw_calls = 0u;
         viewport_fbo_.bind();
         renderer_->resize(viewport_fbo_.width(), viewport_fbo_.height());
         renderer_->begin_frame();
         if (terrain_active) {
             renderer_->draw_terrain(frame);
+            ++draw_calls;
+        }
+        if (visible_entities > 0 && !inst_staging.empty() && !cmd_staging.empty()) {
+            draw_calls += instanced_pass_.render(
+                frame,
+                mesh_library_,
+                std::span<const IrigeInstanceData>{inst_staging.data(), visible_entities},
+                buckets,
+                cmd_staging);
         }
         viewport_fbo_.unbind();
+
+        last_draw_calls_ = draw_calls;
+        last_visible_entities_ = visible_entities;
+        last_total_entities_ = total_entities;
     }
 
     if (viewport_fbo_.is_valid()) {
