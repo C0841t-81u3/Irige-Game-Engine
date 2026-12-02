@@ -37,17 +37,29 @@ Irige combines three layers where each language plays to its strengths:
 - **Cook-Torrance PBR Shaders (`shaders/pbr_terrain.*`)**: GGX normal distribution, Smith geometry, Schlick Fresnel, hemisphere sky/ground ambient lighting, exponential depth fog, and ACES filmic tone mapping.
 
 ### Stage 2 Editor UI & Hot-Reloadable Native Scripting
-- **Dear ImGui (Docking Branch) Workspace (`src/editor/`)**: Sleek dark Godot-inspired slate/blue theme with a full-window dockspace, top simulation toolbar (`Play / Pause / Stop`, `Reload Scripts`, `Wireframe / Shaded` toggle, live `FPS / ms / VRAM-est / Arena bytes` pill), and 4 default docked panels:
-  - **Scene Tree**: Hierarchical node list (`Root`, `MainCamera`, `SunLight`, `Terrain`) with `+ Add Node` and click-to-select.
+- **Dear ImGui (Docking Branch) Workspace (`src/editor/`)**: Sleek dark Godot-inspired slate/blue theme with a full-window dockspace, top simulation toolbar (`Play / Pause / Stop`, `Reload Scripts`, `Wireframe / Shaded` toggle, live telemetry pill), and 4 default docked panels:
+  - **Scene Tree**: Hierarchical node list (`Root`, `MainCamera`, `SunLight`, `Terrain`, `EntitySwarm`) with `+ Add Node` and click-to-select.
   - **3D Viewport**: Live offscreen OpenGL 4.5 DSA Framebuffer Object (`src/rhi/framebuffer.*`) that resizes dynamically with panel dimensions; isolated mouse-look and WASD fly navigation activate only when hovered/focused.
-  - **Inspector**: Context-sensitive controls for node `Transform`, `Camera` FOV/fly speed, `Sun` azimuth/elevation/intensity/color, `Fog` density, `Terrain` generator parameters with `Regenerate`, and attached Native Script status.
+  - **Inspector**: Context-sensitive controls for node `Transform`, `Camera` FOV/fly speed, `Sun` azimuth/elevation/intensity/color, `Fog` density, `Terrain` generator parameters with `Regenerate`, `EntitySwarm` ECS controls, and attached Native Script status.
   - **Asset Browser & Output Console**: Tabbed bottom dock with cached zero-allocation file navigation (double-click `.so`/`.dll`/`.dylib` to attach) and a scrollable ring-buffer log console (`INFO`, `WARN`, `ERROR`).
 - **Native Rust & C++20 Hot-Reload Scripting (`include/irige/script_api.h`, `src/scripting/`)**:
-  - Stable C11 `IrigeScriptVTable` (`on_ready`, `on_update(dt)`, `on_shutdown`) + `IrigeEngineAPI` callbacks for logging, node lookup/transforms, and sun angle.
+  - Stable C11 `IrigeScriptVTable` (`on_ready`, `on_update(dt)`, `on_shutdown`) + `IrigeEngineAPI` callbacks for logging, node lookup/transforms, sun angle, and ECS swarm access (`get_entity_count`, `spawn_swarm`).
   - Cross-platform `NativeScriptHost` (`dlopen`/`dlsym` on Linux/macOS, `LoadLibraryW`/`GetProcAddress` on Windows) using shadow-copied temp binaries so scripts can be recompiled and reloaded live while the editor runs.
   - Working example scripts in both languages:
     - `examples/scripts/rust_day_cycle` (Rust `cdylib` smoothly animating the sun azimuth)
     - `examples/scripts/cpp_camera_bob` (C++20 shared library smoothly oscillating node/camera elevation)
+
+### Stage 3 Rust SoA ECS & GPU Indirect Instancing
+- **Fixed-Capacity Rust SoA Archetype ECS (`crates/irige_core`, `include/irige/c_api.h`)**:
+  - `IrigeEcsWorld` pre-allocates Structure-of-Arrays component columns (`pos_x/y/z`, `vel_x/z`, `yaw`, `scale`, `color_r/g/b`, `roughness`, `mesh_id`, `flags`) up to `16,384` entities at initialization (`0` per-frame heap allocations).
+  - `irige_ecs_step` steers entities within terrain bounds and grounds `pos_y` directly on the deterministic Rust terrain heightfield with zero per-entity FFI ping-pong.
+  - `irige_ecs_cull_and_pack` evaluates 6-plane sphere frustum culling, groups visible entities contiguously by `mesh_id`, and writes tightly packed 80-byte `IrigeInstanceData` payloads directly into the frame's `LinearArena`.
+- **OpenGL 4.5 DSA Megabuffer & `glMultiDrawElementsIndirect` (`src/rhi/mesh_library.*`, `src/rhi/instanced_pass.*`, `shaders/pbr_instanced.*`)**:
+  - Static Megabuffer packs 3 procedural 3D meshes (`0 = Pawn/Capsule`, `1 = Obelisk/Pillar`, `2 = Crate/Monolith`) into one immutable VBO + EBO + VAO.
+  - Fixed-capacity `GL_SHADER_STORAGE_BUFFER` (`binding = 0`) + `GL_DRAW_INDIRECT_BUFFER` render all visible entities across all 3 mesh types in **1 single `glMultiDrawElementsIndirect` draw call**, shaded with matching Cook-Torrance PBR, exponential atmospheric fog, and ACES filmic tone mapping.
+- **Live Swarm Inspector & Telemetry Pill (`src/editor/`)**:
+  - `EntitySwarm` node Inspector provides `Entity Count` slider (`0..16,384`), quick presets (`1K`, `5K`, `10K`), `Respawn`, `Frustum Culling` toggle, and `Simulation Speed` (`0.0x..3.0x`), with lossless `Play -> Stop` snapshot restoration.
+  - Top toolbar telemetry pill displays live `FPS | ms | Draws | Visible / Total Entities | Arena B`.
 
 ## Prerequisites
 
@@ -111,7 +123,7 @@ Optional flags:
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 3:** Archetype Structure-of-Arrays (SoA) ECS, GPU-driven indirect instancing (`glMultiDrawElementsIndirect`), cascaded shadow maps, and glTF 2.0 scene import.
+- **Stage 3.5:** Cascaded shadow maps, frustum-clustered lighting, and glTF 2.0 scene import.
 - **Stage 4:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
