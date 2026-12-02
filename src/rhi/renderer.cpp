@@ -1,45 +1,15 @@
 #include "rhi/renderer.hpp"
 #include "rhi/gl_loader.hpp"
+#include "rhi/shader_utils.hpp"
 
 #include <cmath>
 #include <cstddef>
-#include <fstream>
 #include <iostream>
-#include <sstream>
 #include <glm/gtc/type_ptr.hpp>
 
 namespace irige::rhi {
 
 namespace {
-
-std::string read_text_file(const std::string& path) {
-    std::ifstream file(path, std::ios::in | std::ios::binary);
-    if (!file) {
-        std::cerr << "[RHI] Failed to open shader file: " << path << "\n";
-        return {};
-    }
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    return ss.str();
-}
-
-GLuint compile_shader(GLenum type, const std::string& source, const char* label) {
-    GLuint shader = gl::CreateShader(type);
-    const char* src = source.c_str();
-    gl::ShaderSource(shader, 1, &src, nullptr);
-    gl::CompileShader(shader);
-
-    GLint ok = 0;
-    gl::GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::GetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        std::cerr << "[RHI] Shader compile error (" << label << "):\n" << log << "\n";
-        gl::DeleteShader(shader);
-        return 0;
-    }
-    return shader;
-}
 
 std::string gl_string_safe(GLenum name) {
     if (!gl::GetString) {
@@ -91,40 +61,13 @@ bool GLRenderer::init(const RendererInitDesc& desc) {
     device_info_.renderer = gl_string_safe(GL_RENDERER);
     device_info_.api_version = gl_string_safe(GL_VERSION);
 
-    const std::string vert_src = read_text_file(desc.vert_shader_path);
-    const std::string frag_src = read_text_file(desc.frag_shader_path);
-    if (vert_src.empty() || frag_src.empty()) {
-        return false;
-    }
-
-    GLuint vs = compile_shader(GL_VERTEX_SHADER, vert_src, desc.vert_shader_path.c_str());
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, frag_src, desc.frag_shader_path.c_str());
-    if (!vs || !fs) {
-        if (vs) gl::DeleteShader(vs);
-        if (fs) gl::DeleteShader(fs);
-        return false;
-    }
-
     if (program_) {
         gl::DeleteProgram(program_);
         program_ = 0;
     }
 
-    program_ = gl::CreateProgram();
-    gl::AttachShader(program_, vs);
-    gl::AttachShader(program_, fs);
-    gl::LinkProgram(program_);
-    gl::DeleteShader(vs);
-    gl::DeleteShader(fs);
-
-    GLint linked = 0;
-    gl::GetProgramiv(program_, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char log[1024]{};
-        gl::GetProgramInfoLog(program_, sizeof(log), nullptr, log);
-        std::cerr << "[RHI/GL] Program link error:\n" << log << "\n";
-        gl::DeleteProgram(program_);
-        program_ = 0;
+    program_ = build_gl_program_from_files(desc.vert_shader_path, desc.frag_shader_path);
+    if (!program_) {
         return false;
     }
 

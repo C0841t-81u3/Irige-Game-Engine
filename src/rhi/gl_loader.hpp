@@ -22,6 +22,7 @@ using GLuint     = unsigned int;
 using GLsizei    = int;
 using GLfloat    = float;
 using GLchar     = char;
+using GLintptr   = std::ptrdiff_t;
 using GLsizeiptr = std::ptrdiff_t;
 
 inline constexpr GLenum GL_NO_ERROR                  = 0;
@@ -68,6 +69,9 @@ inline constexpr GLenum GL_COLOR_ATTACHMENT0         = 0x8CE0;
 inline constexpr GLenum GL_DEPTH_ATTACHMENT          = 0x8D00;
 inline constexpr GLenum GL_DEPTH_STENCIL_ATTACHMENT  = 0x821A;
 inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
+inline constexpr GLbitfield GL_DYNAMIC_STORAGE_BIT   = 0x0100;
+inline constexpr GLenum GL_SHADER_STORAGE_BUFFER     = 0x90D2;
+inline constexpr GLenum GL_DRAW_INDIRECT_BUFFER      = 0x8F3F;
 
 namespace irige::rhi::gl {
 
@@ -93,7 +97,10 @@ extern void (APIENTRY *DeleteVertexArrays)(GLsizei n, const GLuint* arrays);
 extern void (APIENTRY *BindVertexArray)(GLuint array);
 extern void (APIENTRY *CreateBuffers)(GLsizei n, GLuint* buffers);
 extern void (APIENTRY *DeleteBuffers)(GLsizei n, const GLuint* buffers);
+extern void (APIENTRY *BindBuffer)(GLenum target, GLuint buffer);
+extern void (APIENTRY *BindBufferBase)(GLenum target, GLuint index, GLuint buffer);
 extern void (APIENTRY *NamedBufferStorage)(GLuint buffer, GLsizeiptr size, const void* data, GLbitfield flags);
+extern void (APIENTRY *NamedBufferSubData)(GLuint buffer, GLintptr offset, GLsizeiptr size, const void* data);
 extern void (APIENTRY *VertexArrayVertexBuffer)(GLuint vaobj, GLuint bindingindex, GLuint buffer, GLsizeiptr offset, GLsizei stride);
 extern void (APIENTRY *VertexArrayElementBuffer)(GLuint vaobj, GLuint buffer);
 extern void (APIENTRY *EnableVertexArrayAttrib)(GLuint vaobj, GLuint index);
@@ -137,6 +144,7 @@ extern void (APIENTRY *ProgramUniformMatrix3fv)(GLuint program, GLint location, 
 extern void (APIENTRY *ProgramUniform3fv)(GLuint program, GLint location, GLsizei count, const GLfloat* value);
 extern void (APIENTRY *ProgramUniform1f)(GLuint program, GLint location, GLfloat v0);
 extern void (APIENTRY *DrawElements)(GLenum mode, GLsizei count, GLenum type, const void* indices);
+extern void (APIENTRY *MultiDrawElementsIndirect)(GLenum mode, GLenum type, const void* indirect, GLsizei drawcount, GLsizei stride);
 
 bool load_gl45(LoadProc loader) noexcept;
 

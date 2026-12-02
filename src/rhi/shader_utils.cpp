@@ -1,0 +1,85 @@
+#include "rhi/shader_utils.hpp"
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+#include "rhi/gl_loader.hpp"
+
+namespace irige::rhi {
+
+namespace {
+
+std::string read_text_file(const std::string& path) {
+    std::ifstream file(path, std::ios::in | std::ios::binary);
+    if (!file) {
+        std::cerr << "[RHI] Failed to open shader file: " << path << "\n";
+        return {};
+    }
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    return ss.str();
+}
+
+GLuint compile_shader(GLenum type, const std::string& source, const char* label) {
+    GLuint shader = gl::CreateShader(type);
+    const char* src = source.c_str();
+    gl::ShaderSource(shader, 1, &src, nullptr);
+    gl::CompileShader(shader);
+
+    GLint ok = 0;
+    gl::GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024]{};
+        gl::GetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        std::cerr << "[RHI] Shader compile error (" << label << "):\n" << log << "\n";
+        gl::DeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+}  // namespace
+
+std::uint32_t build_gl_program_from_files(
+    const std::string& vert_path,
+    const std::string& frag_path) {
+    if (!gl::CreateShader || !gl::CreateProgram) {
+        return 0;
+    }
+
+    const std::string vert_src = read_text_file(vert_path);
+    const std::string frag_src = read_text_file(frag_path);
+    if (vert_src.empty() || frag_src.empty()) {
+        return 0;
+    }
+
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vert_src, vert_path.c_str());
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, frag_src, frag_path.c_str());
+    if (!vs || !fs) {
+        if (vs) gl::DeleteShader(vs);
+        if (fs) gl::DeleteShader(fs);
+        return 0;
+    }
+
+    GLuint program = gl::CreateProgram();
+    gl::AttachShader(program, vs);
+    gl::AttachShader(program, fs);
+    gl::LinkProgram(program);
+    gl::DeleteShader(vs);
+    gl::DeleteShader(fs);
+
+    GLint linked = 0;
+    gl::GetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[1024]{};
+        gl::GetProgramInfoLog(program, sizeof(log), nullptr, log);
+        std::cerr << "[RHI/GL] Program link error:\n" << log << "\n";
+        gl::DeleteProgram(program);
+        return 0;
+    }
+
+    return program;
+}
+
+}  // namespace irige::rhi

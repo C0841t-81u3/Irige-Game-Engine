@@ -180,7 +180,10 @@ add_executable(irige_engine
     src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
+    src/rhi/instanced_pass.cpp
+    src/rhi/mesh_library.cpp
     src/rhi/renderer.cpp
+    src/rhi/shader_utils.cpp
     src/scene/scene.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
@@ -257,7 +260,10 @@ if(BUILD_TESTING)
         src/editor/theme.cpp
         src/rhi/framebuffer.cpp
         src/rhi/gl_loader.cpp
+        src/rhi/instanced_pass.cpp
+        src/rhi/mesh_library.cpp
         src/rhi/renderer.cpp
+        src/rhi/shader_utils.cpp
         src/scene/scene.cpp
         src/scripting/native_script_host.cpp
         src/world/terrain.cpp
