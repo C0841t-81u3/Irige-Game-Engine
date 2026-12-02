@@ -31,6 +31,10 @@ else()
     )
 endif()
 
+if(WIN32)
+    set_target_properties(cpp_camera_bob PROPERTIES PREFIX "")
+endif()
+
 if(MSVC)
     target_compile_options(cpp_camera_bob PRIVATE /W4)
 else()

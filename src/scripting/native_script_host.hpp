@@ -40,7 +40,13 @@ public:
     void init(const IrigeEngineAPI& api, const std::filesystem::path& base_dir);
     void shutdown() noexcept;
 
-    bool sync_node(scene::NodeId node_id, std::string_view raw_path, bool enabled, bool call_ready);
+    bool sync_node(
+        scene::NodeId node_id,
+        std::string_view raw_path,
+        bool enabled,
+        bool call_ready,
+        bool node_active = true);
+    void set_node_active(scene::NodeId node_id, bool active, bool sim_running, bool sim_paused);
     void unload_node(scene::NodeId node_id) noexcept;
     void prune_missing_nodes(const scene::Scene& scene) noexcept;
 
@@ -52,7 +58,7 @@ public:
     void stop_all() noexcept;
     void reload_all(const scene::Scene& scene, bool sim_running, bool sim_paused);
 
-    /// Invokes `on_update(dt)` for every running script slot with zero heap allocations.
+    /// Invokes `on_update(dt)` for every active running script slot with zero heap allocations.
     void update_all(float dt) noexcept;
 
     [[nodiscard]] ScriptSlotInfo query_slot(scene::NodeId node_id) const noexcept;
@@ -61,13 +67,14 @@ private:
     struct ScriptSlot {
         scene::NodeId node_id{scene::kInvalidNodeId};
         char source_path[scene::kMaxScriptPathLen]{};
-        char shadow_path[512]{};
+        std::filesystem::path shadow_path{};
         char script_name[64]{};
-        char status_detail[128]{};
+        char status_detail[256]{};
         void* library_handle{nullptr};
         const IrigeScriptVTable* vtable{nullptr};
         void* script_state{nullptr};
         bool ready_called{false};
+        bool node_active{true};
         ScriptStatus status{ScriptStatus::Unloaded};
         std::uint64_t generation{0};
     };
@@ -76,7 +83,12 @@ private:
     const ScriptSlot* find_slot(scene::NodeId node_id) const noexcept;
     ScriptSlot* find_or_alloc_slot(scene::NodeId node_id) noexcept;
 
-    bool load_slot(ScriptSlot& slot, std::string_view raw_path, bool call_ready, ScriptStatus target_status);
+    bool load_slot(
+        ScriptSlot& slot,
+        std::string_view raw_path,
+        bool call_ready,
+        ScriptStatus target_status,
+        bool node_active);
     void release_slot(ScriptSlot& slot) noexcept;
     bool resolve_library_path(std::string_view raw_path, std::filesystem::path& out_path) const;
 

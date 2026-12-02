@@ -1,6 +1,7 @@
 #include "scripting/native_script_host.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -140,10 +141,15 @@ void NativeScriptHost::init(const IrigeEngineAPI& api, const std::filesystem::pa
     api_ = api;
     base_dir_ = base_dir;
 
+    static std::atomic<std::uint64_t> s_host_counter{0};
+    const std::uint64_t host_id = ++s_host_counter;
+
     std::error_code ec;
     const auto temp_root = std::filesystem::temp_directory_path(ec);
-    char folder_name[64];
-    std::snprintf(folder_name, sizeof(folder_name), "irige_scripts_%llu", static_cast<unsigned long long>(current_pid()));
+    char folder_name[80];
+    std::snprintf(folder_name, sizeof(folder_name), "irige_scripts_%llu_%llu",
+                  static_cast<unsigned long long>(current_pid()),
+                  static_cast<unsigned long long>(host_id));
     shadow_dir_ = (ec ? std::filesystem::current_path() : temp_root) / folder_name;
     std::filesystem::create_directories(shadow_dir_, ec);
 }
@@ -234,6 +240,7 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
     if (!input.has_extension()) {
         const fs::path parent = input.parent_path();
         const std::string stem = input.filename().string();
+
         const fs::path decorated = parent / (std::string(platform_lib_prefix()) + stem + platform_lib_ext());
         if (try_candidate(decorated)) {
             return true;
@@ -241,6 +248,7 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
         if (!base_dir_.empty() && decorated.is_relative() && try_candidate(base_dir_ / decorated)) {
             return true;
         }
+
         const fs::path plain_ext = parent / (stem + platform_lib_ext());
         if (try_candidate(plain_ext)) {
             return true;
@@ -248,6 +256,17 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
         if (!base_dir_.empty() && plain_ext.is_relative() && try_candidate(base_dir_ / plain_ext)) {
             return true;
         }
+
+#if defined(_WIN32)
+        // MinGW-built shared libraries may carry a "lib" prefix
+        const fs::path mingw_ext = parent / (std::string("lib") + stem + platform_lib_ext());
+        if (try_candidate(mingw_ext)) {
+            return true;
+        }
+        if (!base_dir_.empty() && mingw_ext.is_relative() && try_candidate(base_dir_ / mingw_ext)) {
+            return true;
+        }
+#endif
     }
 
     return false;
@@ -266,18 +285,24 @@ void NativeScriptHost::release_slot(ScriptSlot& slot) noexcept {
         slot.library_handle = nullptr;
     }
 
-    if (slot.shadow_path[0] != '\0') {
+    if (!slot.shadow_path.empty()) {
         std::error_code ec;
-        std::filesystem::remove(std::filesystem::path(slot.shadow_path), ec);
-        slot.shadow_path[0] = '\0';
+        std::filesystem::remove(slot.shadow_path, ec);
+        slot.shadow_path.clear();
     }
 }
 
-bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bool call_ready, ScriptStatus target_status) {
+bool NativeScriptHost::load_slot(
+    ScriptSlot& slot,
+    std::string_view raw_path,
+    bool call_ready,
+    ScriptStatus target_status,
+    bool node_active) {
     release_slot(slot);
     copy_str(slot.source_path, sizeof(slot.source_path), raw_path);
     slot.script_name[0] = '\0';
     slot.status_detail[0] = '\0';
+    slot.node_active = node_active;
 
     if (raw_path.empty()) {
         slot.status = ScriptStatus::Unloaded;
@@ -311,7 +336,7 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
     fs::create_directories(shadow_dir_, ec);
 
     const std::uint64_t gen = ++generation_counter_;
-    char shadow_name[256];
+    char shadow_name[512];
     std::snprintf(shadow_name, sizeof(shadow_name), "shadow_n%llu_g%llu_%s",
                   static_cast<unsigned long long>(slot.node_id),
                   static_cast<unsigned long long>(gen),
@@ -324,16 +349,16 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
         emit_log(IRIGE_LOG_ERROR, "[Scripting] Failed to create hot-reload shadow copy");
         return false;
     }
-    copy_str(slot.shadow_path, sizeof(slot.shadow_path), shadow_path.string());
+    slot.shadow_path = shadow_path;
 
-    char err_buf[128]{};
+    char err_buf[256]{};
     void* handle = open_shared_lib(shadow_path, err_buf, sizeof(err_buf));
     if (!handle) {
         slot.status = ScriptStatus::Error;
         copy_str(slot.status_detail, sizeof(slot.status_detail), err_buf);
         fs::remove(shadow_path, ec);
-        slot.shadow_path[0] = '\0';
-        char log_buf[256];
+        slot.shadow_path.clear();
+        char log_buf[384];
         std::snprintf(log_buf, sizeof(log_buf), "[Scripting] Load error: %s", err_buf);
         emit_log(IRIGE_LOG_ERROR, log_buf);
         return false;
@@ -343,10 +368,10 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
     if (!entry_fn) {
         close_shared_lib(handle);
         fs::remove(shadow_path, ec);
-        slot.shadow_path[0] = '\0';
+        slot.shadow_path.clear();
         slot.status = ScriptStatus::Error;
         copy_str(slot.status_detail, sizeof(slot.status_detail), err_buf);
-        char log_buf[256];
+        char log_buf[384];
         std::snprintf(log_buf, sizeof(log_buf), "[Scripting] Entry lookup error: %s", err_buf);
         emit_log(IRIGE_LOG_ERROR, log_buf);
         return false;
@@ -357,7 +382,7 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
         const std::uint32_t got_abi = vtable ? vtable->abi_version : 0u;
         close_shared_lib(handle);
         fs::remove(shadow_path, ec);
-        slot.shadow_path[0] = '\0';
+        slot.shadow_path.clear();
         slot.status = ScriptStatus::Error;
         std::snprintf(slot.status_detail, sizeof(slot.status_detail), "ABI mismatch (got v%u, expected v%u)",
                       got_abi, IRIGE_SCRIPT_ABI_VERSION);
@@ -371,7 +396,7 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
     copy_str(slot.script_name, sizeof(slot.script_name),
              (vtable->script_name && vtable->script_name[0] != '\0') ? vtable->script_name : resolved.stem().string());
 
-    if (call_ready) {
+    if (call_ready && node_active) {
         if (vtable->on_ready) {
             slot.script_state = vtable->on_ready(&api_, slot.node_id);
         }
@@ -393,7 +418,12 @@ bool NativeScriptHost::load_slot(ScriptSlot& slot, std::string_view raw_path, bo
     return true;
 }
 
-bool NativeScriptHost::sync_node(scene::NodeId node_id, std::string_view raw_path, bool enabled, bool call_ready) {
+bool NativeScriptHost::sync_node(
+    scene::NodeId node_id,
+    std::string_view raw_path,
+    bool enabled,
+    bool call_ready,
+    bool node_active) {
     if (raw_path.empty() || !enabled) {
         unload_node(node_id);
         return true;
@@ -403,8 +433,25 @@ bool NativeScriptHost::sync_node(scene::NodeId node_id, std::string_view raw_pat
         emit_log(IRIGE_LOG_ERROR, "[Scripting] Maximum script slot capacity reached");
         return false;
     }
-    const ScriptStatus target = call_ready ? ScriptStatus::Running : ScriptStatus::Loaded;
-    return load_slot(*slot, raw_path, call_ready, target);
+    const ScriptStatus target = (call_ready && node_active) ? ScriptStatus::Running : ScriptStatus::Loaded;
+    return load_slot(*slot, raw_path, call_ready, target, node_active);
+}
+
+void NativeScriptHost::set_node_active(scene::NodeId node_id, bool active, bool sim_running, bool sim_paused) {
+    ScriptSlot* slot = find_slot(node_id);
+    if (!slot) {
+        return;
+    }
+    slot->node_active = active;
+    if (active && (sim_running || sim_paused) && slot->library_handle && slot->vtable) {
+        if (!slot->ready_called) {
+            if (slot->vtable->on_ready) {
+                slot->script_state = slot->vtable->on_ready(&api_, slot->node_id);
+            }
+            slot->ready_called = true;
+        }
+        slot->status = sim_paused ? ScriptStatus::Paused : ScriptStatus::Running;
+    }
 }
 
 void NativeScriptHost::unload_node(scene::NodeId node_id) noexcept {
@@ -430,11 +477,15 @@ bool NativeScriptHost::can_resolve(std::string_view raw_path) const {
 
 void NativeScriptHost::start_all(const scene::Scene& scene) {
     for (const auto& node : scene.nodes()) {
-        if (!node.active || !node.script_enabled || node.script_path[0] == '\0') {
+        if (!node.script_enabled || node.script_path[0] == '\0') {
             continue;
         }
         ScriptSlot* slot = find_or_alloc_slot(node.id);
         if (!slot) {
+            continue;
+        }
+        slot->node_active = node.active;
+        if (!node.active) {
             continue;
         }
         if (slot->library_handle && slot->vtable && !slot->ready_called) {
@@ -444,7 +495,9 @@ void NativeScriptHost::start_all(const scene::Scene& scene) {
             slot->ready_called = true;
             slot->status = ScriptStatus::Running;
         } else if (!slot->library_handle || std::string_view(slot->source_path) != node.script_path) {
-            load_slot(*slot, node.script_path, true, ScriptStatus::Running);
+            load_slot(*slot, node.script_path, true, ScriptStatus::Running, node.active);
+        } else if (slot->ready_called) {
+            slot->status = ScriptStatus::Running;
         }
     }
 }
@@ -494,16 +547,17 @@ void NativeScriptHost::reload_all(const scene::Scene& scene, bool sim_running, b
         }
     }
 
-    const bool call_ready = sim_running || sim_paused;
-    const ScriptStatus target = sim_paused ? ScriptStatus::Paused : (sim_running ? ScriptStatus::Running : ScriptStatus::Loaded);
-
     int reloaded = 0;
     for (const auto& node : scene.nodes()) {
         if (!node.script_enabled || node.script_path[0] == '\0') {
             continue;
         }
+        const bool call_ready = (sim_running || sim_paused) && node.active;
+        const ScriptStatus target = !call_ready
+            ? ScriptStatus::Loaded
+            : (sim_paused ? ScriptStatus::Paused : ScriptStatus::Running);
         if (ScriptSlot* slot = find_or_alloc_slot(node.id)) {
-            if (load_slot(*slot, node.script_path, call_ready, target)) {
+            if (load_slot(*slot, node.script_path, call_ready, target, node.active)) {
                 ++reloaded;
             }
         }
@@ -517,6 +571,7 @@ void NativeScriptHost::reload_all(const scene::Scene& scene, bool sim_running, b
 void NativeScriptHost::update_all(float dt) noexcept {
     for (auto& slot : slots_) {
         if (slot.node_id != scene::kInvalidNodeId &&
+            slot.node_active &&
             slot.status == ScriptStatus::Running &&
             slot.vtable &&
             slot.vtable->on_update) {

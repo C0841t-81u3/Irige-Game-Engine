@@ -43,6 +43,10 @@ void on_update(void* script_state, const IrigeEngineAPI* api, IrigeNodeId self_n
     const float prev_sin = std::sin(state->phase);
     state->phase += state->frequency * dt;
     const float next_sin = std::sin(state->phase);
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    if (state->phase >= kTwoPi) {
+        state->phase = std::fmod(state->phase, kTwoPi);
+    }
     xform.position.y += (next_sin - prev_sin) * state->amplitude;
 
     api->set_node_transform(api->ctx, target, &xform);
