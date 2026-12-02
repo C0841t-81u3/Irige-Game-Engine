@@ -24,6 +24,8 @@
 #include "irige/script_api.h"
 #include "rhi/framebuffer.hpp"
 #include "rhi/gl_loader.hpp"
+#include "rhi/instanced_pass.hpp"
+#include "rhi/mesh_library.hpp"
 #include "rhi/renderer.hpp"
 #include "scene/camera.hpp"
 #include "scene/scene.hpp"
@@ -242,19 +244,21 @@ int test_scene_hierarchy_and_terrain_clamping() {
     irige::scene::Camera cam;
     scene.sync_to_camera(cam);
 
-    IRIGE_CHECK(scene.node_count() == 4);
+    IRIGE_CHECK(scene.node_count() == 5);
     IRIGE_CHECK(scene.find_node_by_name("Root") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("MainCamera") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SunLight") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("Terrain") != nullptr);
+    IRIGE_CHECK(scene.find_node_by_name("EntitySwarm") != nullptr);
 
     // Core nodes cannot be removed, and second Root cannot be created
     IRIGE_CHECK(!scene.remove_node(scene.root_id()));
     IRIGE_CHECK(!scene.remove_node(scene.camera_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.sun_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.terrain_node_id()));
+    IRIGE_CHECK(!scene.remove_node(scene.swarm_node_id()));
     IRIGE_CHECK(scene.add_node("SecondRoot", irige::scene::NodeType::Root) == irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 4);
+    IRIGE_CHECK(scene.node_count() == 5);
 
     // Dangling parent_id falls back cleanly to Root
     const auto orphan = scene.add_node("FallbackChild", irige::scene::NodeType::Empty, 999999ull);
@@ -267,10 +271,10 @@ int test_scene_hierarchy_and_terrain_clamping() {
     const auto child = scene.add_node("PropChild", irige::scene::NodeType::Empty, parent);
     IRIGE_CHECK(parent != irige::scene::kInvalidNodeId);
     IRIGE_CHECK(child != irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 6);
+    IRIGE_CHECK(scene.node_count() == 7);
 
     IRIGE_CHECK(scene.remove_node(parent));
-    IRIGE_CHECK(scene.node_count() == 4);
+    IRIGE_CHECK(scene.node_count() == 5);
     IRIGE_CHECK(scene.find_node(parent) == nullptr);
     IRIGE_CHECK(scene.find_node(child) == nullptr);
 
@@ -309,11 +313,17 @@ int test_scene_hierarchy_and_terrain_clamping() {
     cam.position.y += 25.0f;
     cam.fov_deg = 78.0f;
     scene.sun().azimuth_rad = 2.4f;
+    scene.swarm().entity_count = 1234u;
+    scene.swarm().frustum_culling = false;
+    scene.swarm().sim_speed = 2.5f;
     scene.sync_from_camera(cam);
     scene.restore_snapshot(snap, cam);
     IRIGE_CHECK(std::abs(cam.position.y - 38.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(cam.fov_deg - 55.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - 0.55f) < 1e-4f);
+    IRIGE_CHECK(scene.swarm().entity_count == 10000u);
+    IRIGE_CHECK(scene.swarm().frustum_culling);
+    IRIGE_CHECK(std::abs(scene.swarm().sim_speed - 1.0f) < 1e-6f);
     IRIGE_CHECK(std::abs(scene.find_node(extra_b)->transform.position.x - 7.0f) < 1e-4f);
     IRIGE_CHECK(scene.find_node(extra_b)->active);
     IRIGE_CHECK(scene.remove_node(extra_b));
@@ -350,6 +360,8 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
         &test_api_set_transform,
         &test_api_get_sun,
         &test_api_set_sun,
+        nullptr,
+        nullptr,
     };
 
     irige::scripting::NativeScriptHost host;
@@ -495,6 +507,107 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
     return 0;
 }
 
+int test_ecs_10k_cull_and_pack() {
+    IrigeEcsWorld* world = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+    IRIGE_CHECK(world != nullptr);
+    IRIGE_CHECK(irige_ecs_capacity(world) == IRIGE_ECS_MAX_ENTITIES);
+
+    const std::uint32_t spawned = irige_ecs_spawn_grid(world, 10000u, 360.0f, 48.0f, 1337u, 4u, 2026u);
+    IRIGE_CHECK(spawned == 10000u);
+    IRIGE_CHECK(irige_ecs_count(world) == 10000u);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10; ++i) {
+        irige_ecs_step(world, 1.0f / 60.0f, 160.0f, 1.0f, 360.0f, 48.0f, 1337u);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double avg_step_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count() / 10.0;
+
+    std::vector<IrigeInstanceData> staging(10000u);
+    std::array<IrigeDrawBucket, IRIGE_ECS_MESH_COUNT> buckets{};
+
+    // With culling disabled, all 10,000 instances pack contiguously across the 3 mesh buckets
+    const std::uint32_t unculled = irige_ecs_cull_and_pack(
+        world,
+        nullptr,
+        0u,
+        staging.data(),
+        static_cast<std::uint32_t>(staging.size()),
+        buckets.data(),
+        static_cast<std::uint32_t>(buckets.size()));
+    IRIGE_CHECK(unculled == 10000u);
+    IRIGE_CHECK(buckets[0].base_instance == 0u);
+    IRIGE_CHECK(buckets[1].base_instance == buckets[0].instance_count);
+    IRIGE_CHECK(buckets[2].base_instance == buckets[0].instance_count + buckets[1].instance_count);
+    IRIGE_CHECK(buckets[0].instance_count + buckets[1].instance_count + buckets[2].instance_count == 10000u);
+    IRIGE_CHECK(buckets[0].instance_count > 2000u);
+    IRIGE_CHECK(buckets[1].instance_count > 2000u);
+    IRIGE_CHECK(buckets[2].instance_count > 2000u);
+
+    // Extract frustum planes from default camera looking at terrain
+    irige::scene::Camera cam;
+    const glm::mat4 vp = cam.projection_matrix(16.0f / 9.0f) * cam.view_matrix();
+    const glm::vec4 row0{vp[0][0], vp[1][0], vp[2][0], vp[3][0]};
+    const glm::vec4 row1{vp[0][1], vp[1][1], vp[2][1], vp[3][1]};
+    const glm::vec4 row2{vp[0][2], vp[1][2], vp[2][2], vp[3][2]};
+    const glm::vec4 row3{vp[0][3], vp[1][3], vp[2][3], vp[3][3]};
+    const glm::vec4 raw[6] = {
+        row3 + row0, row3 - row0, row3 + row1, row3 - row1, row3 + row2, row3 - row2,
+    };
+    float planes[24]{};
+    for (int i = 0; i < 6; ++i) {
+        const glm::vec4 norm = raw[i] / glm::length(glm::vec3(raw[i]));
+        planes[i * 4 + 0] = norm.x;
+        planes[i * 4 + 1] = norm.y;
+        planes[i * 4 + 2] = norm.z;
+        planes[i * 4 + 3] = norm.w;
+    }
+
+    const std::uint32_t culled = irige_ecs_cull_and_pack(
+        world,
+        planes,
+        1u,
+        staging.data(),
+        static_cast<std::uint32_t>(staging.size()),
+        buckets.data(),
+        static_cast<std::uint32_t>(buckets.size()));
+    IRIGE_CHECK(culled > 0u && culled < 10000u);
+    IRIGE_CHECK(buckets[0].instance_count + buckets[1].instance_count + buckets[2].instance_count == culled);
+
+    // Looking high above terrain (+Y) should cull all grounded entities
+    cam.position = glm::vec3{0.0f, 500.0f, 0.0f};
+    cam.pitch_deg = 85.0f;
+    const glm::mat4 sky_vp = cam.projection_matrix(1.0f) * cam.view_matrix();
+    const glm::vec4 srow0{sky_vp[0][0], sky_vp[1][0], sky_vp[2][0], sky_vp[3][0]};
+    const glm::vec4 srow1{sky_vp[0][1], sky_vp[1][1], sky_vp[2][1], sky_vp[3][1]};
+    const glm::vec4 srow2{sky_vp[0][2], sky_vp[1][2], sky_vp[2][2], sky_vp[3][2]};
+    const glm::vec4 srow3{sky_vp[0][3], sky_vp[1][3], sky_vp[2][3], sky_vp[3][3]};
+    const glm::vec4 sraw[6] = {
+        srow3 + srow0, srow3 - srow0, srow3 + srow1, srow3 - srow1, srow3 + srow2, srow3 - srow2,
+    };
+    for (int i = 0; i < 6; ++i) {
+        const glm::vec4 norm = sraw[i] / glm::length(glm::vec3(sraw[i]));
+        planes[i * 4 + 0] = norm.x;
+        planes[i * 4 + 1] = norm.y;
+        planes[i * 4 + 2] = norm.z;
+        planes[i * 4 + 3] = norm.w;
+    }
+    const std::uint32_t sky_vis = irige_ecs_cull_and_pack(
+        world,
+        planes,
+        1u,
+        staging.data(),
+        static_cast<std::uint32_t>(staging.size()),
+        buckets.data(),
+        static_cast<std::uint32_t>(buckets.size()));
+    IRIGE_CHECK(sky_vis == 0u);
+
+    irige_ecs_destroy(world);
+    std::cout << "[PASS] test_ecs_10k_cull_and_pack (10K step avg: " << avg_step_ms << " ms)\n";
+    return 0;
+}
+
 int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::filesystem::path& project_root) {
     if (!glfwInit()) {
         std::cout << "[SKIP] test_rhi_fbo_and_editor (no display server available)\n";
@@ -578,17 +691,79 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(terrain_px != glm::ivec3(0));
     IRIGE_CHECK(sky_px != terrain_px);
 
+    // Verify MeshLibrary + InstancedPass (glMultiDrawElementsIndirect) renders entities cleanly into FBO
+    irige::rhi::MeshLibrary mesh_lib;
+    IRIGE_CHECK(mesh_lib.create());
+    IRIGE_CHECK(mesh_lib.is_valid());
+    IRIGE_CHECK(mesh_lib.total_triangles() > 50u);
+
+    irige::rhi::InstancedPass inst_pass;
+    IRIGE_CHECK(inst_pass.init(
+        (project_root / "shaders" / "pbr_instanced.vert").string(),
+        (project_root / "shaders" / "pbr_instanced.frag").string()));
+    IRIGE_CHECK(inst_pass.is_valid());
+
+    // Place 3 entities directly in front of a close camera on empty sky background
+    std::array<IrigeInstanceData, 3> direct_instances{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float x_off = (static_cast<float>(i) - 1.0f) * 2.2f;
+        direct_instances[i] = IrigeInstanceData{
+            {
+                1.2f, 0.0f, 0.0f, 0.0f,
+                0.0f, 1.2f, 0.0f, 0.0f,
+                0.0f, 0.0f, 1.2f, 0.0f,
+                x_off, 0.0f, 0.0f, 1.0f,
+            },
+            {0.92f, 0.25f, 0.15f, 0.35f},
+        };
+    }
+    const std::array<IrigeDrawBucket, 3> direct_buckets{{
+        {0u, 1u},
+        {1u, 1u},
+        {2u, 1u},
+    }};
+    std::array<irige::rhi::DrawElementsIndirectCommand, 3> direct_cmds{};
+
+    irige::scene::Camera inst_cam;
+    inst_cam.position = glm::vec3{0.0f, 1.2f, 6.0f};
+    inst_cam.yaw_deg = -90.0f;
+    inst_cam.pitch_deg = 0.0f;
+    irige::rhi::FrameUniforms inst_frame{};
+    inst_frame.view_proj = inst_cam.projection_matrix(1.0f) * inst_cam.view_matrix();
+    inst_frame.camera_pos = inst_cam.position;
+
+    fbo.bind();
+    renderer->resize(256, 256);
+    renderer->begin_frame();
+    const std::uint32_t inst_draws = inst_pass.render(
+        inst_frame,
+        mesh_lib,
+        direct_instances,
+        direct_buckets,
+        direct_cmds);
+    IRIGE_CHECK(inst_draws == 1u);
+    irige::rhi::gl::ReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    fbo.unbind();
+    IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+    const glm::ivec3 inst_sky_px = pixel_at(128, 250);
+    const glm::ivec3 inst_center_px = pixel_at(128, 128);
+    IRIGE_CHECK(inst_center_px != inst_sky_px);
+
+    inst_pass.shutdown();
+    mesh_lib.destroy();
     fbo.destroy();
 
     // Full EditorApp integration test (persist_layout=false keeps /tmp/irige_editor_layout.ini untouched)
     ImGui::SetAllocatorFunctions(&test_imgui_alloc, &test_imgui_free, nullptr);
 
-    irige::core::LinearArena arena(4u * 1024u * 1024u);
+    irige::core::LinearArena arena(8u * 1024u * 1024u);
     irige::core::FrameTimer timer(1.0 / 60.0);
     irige::editor::EditorApp editor;
     IRIGE_CHECK(editor.init(window, renderer.get(), irige::rhi::QualityPreset::Low, exe_dir, project_root, false));
-    IRIGE_CHECK(editor.scene().node_count() == 4);
+    IRIGE_CHECK(editor.scene().node_count() == 5);
     IRIGE_CHECK(editor.console().count() >= 3);
+    IRIGE_CHECK(irige_ecs_count(editor.ecs_world()) == 10000u);
 
     // Warm up dockspace + ImGui buffers across initial frames
     for (int i = 0; i < 4; ++i) {
@@ -598,8 +773,23 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(editor.viewport_framebuffer().is_valid());
     IRIGE_CHECK(editor.viewport_framebuffer().width() > 100);
     IRIGE_CHECK(editor.viewport_framebuffer().height() > 100);
+    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    IRIGE_CHECK(editor.last_total_entities() == 10000u);
+    IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 10000u);
 
-    // Verify zero per-frame C++ / ImGui heap allocations during steady-state Stopped frames
+    // Disabling frustum culling outputs all 10,000 entities in 1 indirect draw
+    editor.scene().swarm().frustum_culling = false;
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_visible_entities() == 10000u);
+    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    editor.scene().swarm().frustum_culling = true;
+    editor.tick_and_render(arena, timer);
+
+    // Verify zero per-frame C++ / ImGui heap allocations during steady-state 10,000-entity Stopped frames
+    // with EntitySwarm selected in the Inspector
+    editor.select_node(editor.scene().swarm_node_id());
+    editor.tick_and_render(arena, timer);
+
     g_cpp_new_allocs.store(0, std::memory_order_relaxed);
     g_imgui_allocs.store(0, std::memory_order_relaxed);
     g_track_allocs.store(true, std::memory_order_relaxed);
@@ -611,6 +801,37 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     const std::size_t stopped_imgui_allocs = g_imgui_allocs.load(std::memory_order_relaxed);
     IRIGE_CHECK(stopped_cpp_allocs == 0);
     IRIGE_CHECK(stopped_imgui_allocs == 0);
+
+    // Verify 0 entities and max capacity (16,384) edge cases cleanly
+    editor.scene().swarm().entity_count = 0u;
+    editor.respawn_swarm();
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_total_entities() == 0u);
+    IRIGE_CHECK(editor.last_visible_entities() == 0u);
+    IRIGE_CHECK(editor.last_draw_calls() == 1u);
+
+    editor.scene().swarm().entity_count = IRIGE_ECS_MAX_ENTITIES;
+    editor.scene().swarm().frustum_culling = false;
+    editor.respawn_swarm();
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_total_entities() == IRIGE_ECS_MAX_ENTITIES);
+    IRIGE_CHECK(editor.last_visible_entities() == IRIGE_ECS_MAX_ENTITIES);
+    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+
+    editor.scene().swarm().entity_count = 10000u;
+    editor.scene().swarm().frustum_culling = true;
+    editor.respawn_swarm();
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_total_entities() == 10000u);
+
+    // Disabling EntitySwarm Active drops indirect draw call while keeping terrain intact
+    editor.scene().find_node(editor.scene().swarm_node_id())->active = false;
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_draw_calls() == 1u);
+    IRIGE_CHECK(editor.last_visible_entities() == 0u);
+    editor.scene().find_node(editor.scene().swarm_node_id())->active = true;
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.last_draw_calls() == 2u);
 
     // Verify input isolation: when WantTextInput is active, camera stays locked
     const glm::vec3 cam_before_input = editor.camera().position;
@@ -641,7 +862,19 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.scene().find_node(editor.scene().sun_node_id())->active = true;
     editor.tick_and_render(arena, timer);
 
-    // Verify EditorApp Play -> Pause -> Stop simulation & zero allocations during Playing frames
+    // Verify EditorApp Play -> Pause -> Stop simulation & zero allocations during 10,000-entity Playing frames
+    std::vector<IrigeInstanceData> pre_play_instances(10000u);
+    std::array<IrigeDrawBucket, IRIGE_ECS_MESH_COUNT> pre_play_buckets{};
+    const std::uint32_t pre_play_count = irige_ecs_cull_and_pack(
+        editor.ecs_world(),
+        nullptr,
+        0u,
+        pre_play_instances.data(),
+        static_cast<std::uint32_t>(pre_play_instances.size()),
+        pre_play_buckets.data(),
+        static_cast<std::uint32_t>(pre_play_buckets.size()));
+    IRIGE_CHECK(pre_play_count == 10000u);
+
     const float sun_pre_play = editor.scene().sun().azimuth_rad;
     const float cam_y_pre_play = editor.camera().position.y;
     editor.enter_play_mode();
@@ -663,17 +896,47 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
     IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) > 0.01f);
 
+    // Mutate swarm params during Play and verify Stop restores pre-Play swarm & positions
+    editor.scene().swarm().sim_speed = 2.75f;
+    editor.scene().swarm().frustum_culling = false;
+    editor.stop_play_mode();
+    IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Stopped);
+    IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) < 1e-4f);
+    IRIGE_CHECK(std::abs(editor.camera().position.y - cam_y_pre_play) < 1e-4f);
+    IRIGE_CHECK(std::abs(editor.scene().swarm().sim_speed - 1.0f) < 1e-6f);
+    IRIGE_CHECK(editor.scene().swarm().frustum_culling);
+
+    std::vector<IrigeInstanceData> post_stop_instances(10000u);
+    const std::uint32_t post_stop_count = irige_ecs_cull_and_pack(
+        editor.ecs_world(),
+        nullptr,
+        0u,
+        post_stop_instances.data(),
+        static_cast<std::uint32_t>(post_stop_instances.size()),
+        pre_play_buckets.data(),
+        static_cast<std::uint32_t>(pre_play_buckets.size()));
+    IRIGE_CHECK(post_stop_count == 10000u);
+    IRIGE_CHECK(std::abs(post_stop_instances[0].model[12] - pre_play_instances[0].model[12]) < 1e-5f);
+    IRIGE_CHECK(std::abs(post_stop_instances[0].model[14] - pre_play_instances[0].model[14]) < 1e-5f);
+
+    // Pause check in fresh Play cycle
+    editor.enter_play_mode();
     editor.toggle_pause_mode();
     IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Paused);
     const float sun_at_pause = editor.scene().sun().azimuth_rad;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_at_pause) < 1e-6f);
-
     editor.stop_play_mode();
-    IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Stopped);
-    IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) < 1e-4f);
-    IRIGE_CHECK(std::abs(editor.camera().position.y - cam_y_pre_play) < 1e-4f);
+
+    // Verify IrigeEngineAPI get_entity_count / spawn_swarm from a native shared-library script
+    auto* swarm_node = editor.scene().find_node(editor.scene().swarm_node_id());
+    IRIGE_CHECK(swarm_node != nullptr);
+    irige::scene::Scene::set_node_script(*swarm_node, "fixtures/irige_ecs_script_fixture");
+    IRIGE_CHECK(editor.script_host().sync_node(swarm_node->id, swarm_node->script_path, true, true, true));
+    IRIGE_CHECK(irige_ecs_count(editor.ecs_world()) == 512u);
+    editor.script_host().unload_node(swarm_node->id);
+    swarm_node->script_path[0] = '\0';
 
     IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
     editor.shutdown();
@@ -702,8 +965,9 @@ int main(int argc, char** argv) {
     if (test_arena_and_console() != 0) return 1;
     if (test_scene_hierarchy_and_terrain_clamping() != 0) return 1;
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
+    if (test_ecs_10k_cull_and_pack() != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 2 TESTS PASSED\n";
+    std::cout << "ALL STAGE 3 TESTS PASSED\n";
     return 0;
 }
