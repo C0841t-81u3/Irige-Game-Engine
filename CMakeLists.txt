@@ -282,7 +282,39 @@ if(BUILD_TESTING)
         target_compile_options(irige_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    add_dependencies(irige_tests irige_engine cpp_camera_bob rust_day_cycle_script)
+    add_library(irige_bad_abi_fixture SHARED tests/bad_abi_script.cpp)
+    add_library(irige_missing_entry_fixture SHARED tests/missing_entry_script.cpp)
+    foreach(fixture_target IN ITEMS irige_bad_abi_fixture irige_missing_entry_fixture)
+        target_include_directories(${fixture_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        set_target_properties(${fixture_target} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            LIBRARY_OUTPUT_DIRECTORY_DEBUG "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            LIBRARY_OUTPUT_DIRECTORY_RELEASE "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+            RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "$<TARGET_FILE_DIR:irige_tests>/fixtures"
+        )
+        if(WIN32)
+            set_target_properties(${fixture_target} PROPERTIES PREFIX "")
+        endif()
+        if(MSVC)
+            target_compile_options(${fixture_target} PRIVATE /W4)
+        else()
+            target_compile_options(${fixture_target} PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+    endforeach()
+
+    add_dependencies(irige_tests
+        irige_engine
+        cpp_camera_bob
+        rust_day_cycle_script
+        irige_bad_abi_fixture
+        irige_missing_entry_fixture
+    )
     add_test(NAME irige_stage2_tests COMMAND irige_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 

@@ -1,15 +1,20 @@
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#include <imgui.h>
 
 #include "core/arena.hpp"
 #include "core/timer.hpp"
@@ -24,6 +29,68 @@
 #include "scene/scene.hpp"
 #include "scripting/native_script_host.hpp"
 #include "world/terrain.hpp"
+
+#if defined(__SANITIZE_ADDRESS__)
+#  define IRIGE_ASAN_ACTIVE 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define IRIGE_ASAN_ACTIVE 1
+#  else
+#    define IRIGE_ASAN_ACTIVE 0
+#  endif
+#else
+#  define IRIGE_ASAN_ACTIVE 0
+#endif
+
+namespace {
+
+std::atomic<bool> g_track_allocs{false};
+std::atomic<std::size_t> g_cpp_new_allocs{0};
+std::atomic<std::size_t> g_imgui_allocs{0};
+
+void* test_imgui_alloc(size_t sz, void*) {
+    if (g_track_allocs.load(std::memory_order_relaxed)) {
+        g_imgui_allocs.fetch_add(1, std::memory_order_relaxed);
+    }
+    return std::malloc(sz == 0 ? 1 : sz);
+}
+
+void test_imgui_free(void* ptr, void*) {
+    std::free(ptr);
+}
+
+}  // namespace
+
+#if !IRIGE_ASAN_ACTIVE
+void* operator new(std::size_t size) {
+    if (g_track_allocs.load(std::memory_order_relaxed)) {
+        g_cpp_new_allocs.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+        return ptr;
+    }
+    throw std::bad_alloc();
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    if (g_track_allocs.load(std::memory_order_relaxed)) {
+        g_cpp_new_allocs.fetch_add(1, std::memory_order_relaxed);
+    }
+    return std::malloc(size == 0 ? 1 : size);
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+    std::free(ptr);
+}
+#endif
 
 namespace {
 
@@ -96,6 +163,8 @@ int test_api_set_transform(void* ctx, IrigeNodeId node_id, const IrigeTransform*
     node->transform.scale = {xform->scale.x, xform->scale.y, xform->scale.z};
     if (tc->camera && node_id == tc->scene->camera_node_id()) {
         tc->scene->sync_to_camera(*tc->camera);
+    } else if (node_id == tc->scene->sun_node_id()) {
+        tc->scene->sync_to_sun_from_node();
     }
     return 1;
 }
@@ -109,10 +178,11 @@ void test_api_set_sun(void* ctx, float angle_rad) {
     auto* tc = static_cast<TestScriptContext*>(ctx);
     if (tc && tc->scene && std::isfinite(angle_rad)) {
         tc->scene->sun().azimuth_rad = angle_rad;
+        tc->scene->sync_from_sun_to_node();
     }
 }
 
-int test_arena() {
+int test_arena_and_console() {
     irige::core::LinearArena arena(4096);
     IRIGE_CHECK(arena.capacity_bytes() == 4096);
     IRIGE_CHECK(arena.used_bytes() == 0);
@@ -135,11 +205,33 @@ int test_arena() {
     IRIGE_CHECK(arena.used_bytes() == 0);
     IRIGE_CHECK(arena.peak_bytes() == peak);
 
-    std::cout << "[PASS] test_arena\n";
+    // ConsoleLog wrap-around past kCapacity keeps sequence() strictly monotonic
+    irige::editor::ConsoleLog console;
+    const std::size_t overflow_count = irige::editor::ConsoleLog::kCapacity + 25;
+    for (std::size_t i = 0; i < overflow_count; ++i) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "msg_%zu", i);
+        console.push(IRIGE_LOG_INFO, static_cast<double>(i), buf, false);
+    }
+    IRIGE_CHECK(console.count() == irige::editor::ConsoleLog::kCapacity);
+    IRIGE_CHECK(console.sequence() == overflow_count);
+    IRIGE_CHECK(std::string_view(console.at(0).message) == "msg_25");
+    IRIGE_CHECK(std::string_view(console.at(console.count() - 1).message) == "msg_536");
+
+    const std::uint64_t seq_before = console.sequence();
+    console.push(IRIGE_LOG_WARN, 600.0, "msg_after_full", false);
+    IRIGE_CHECK(console.count() == irige::editor::ConsoleLog::kCapacity);
+    IRIGE_CHECK(console.sequence() == seq_before + 1);
+
+    console.clear();
+    IRIGE_CHECK(console.count() == 0);
+    IRIGE_CHECK(console.sequence() == seq_before + 2);
+
+    std::cout << "[PASS] test_arena_and_console\n";
     return 0;
 }
 
-int test_scene_hierarchy() {
+int test_scene_hierarchy_and_terrain_clamping() {
     irige::scene::Scene scene;
     irige::scene::Camera cam;
     scene.sync_to_camera(cam);
@@ -150,12 +242,19 @@ int test_scene_hierarchy() {
     IRIGE_CHECK(scene.find_node_by_name("SunLight") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("Terrain") != nullptr);
 
-    // Core nodes cannot be removed
+    // Core nodes cannot be removed, and second Root cannot be created
     IRIGE_CHECK(!scene.remove_node(scene.root_id()));
     IRIGE_CHECK(!scene.remove_node(scene.camera_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.sun_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.terrain_node_id()));
+    IRIGE_CHECK(scene.add_node("SecondRoot", irige::scene::NodeType::Root) == irige::scene::kInvalidNodeId);
     IRIGE_CHECK(scene.node_count() == 4);
+
+    // Dangling parent_id falls back cleanly to Root
+    const auto orphan = scene.add_node("FallbackChild", irige::scene::NodeType::Empty, 999999ull);
+    IRIGE_CHECK(orphan != irige::scene::kInvalidNodeId);
+    IRIGE_CHECK(scene.find_node(orphan)->parent_id == scene.root_id());
+    IRIGE_CHECK(scene.remove_node(orphan));
 
     // Subtree insertion & recursive deletion
     const auto parent = scene.add_node("PropGroup", irige::scene::NodeType::Empty, scene.root_id());
@@ -169,8 +268,38 @@ int test_scene_hierarchy() {
     IRIGE_CHECK(scene.find_node(parent) == nullptr);
     IRIGE_CHECK(scene.find_node(child) == nullptr);
 
-    // Snapshot capture and restore
+    // Parent Root transform propagates through world_matrix() to Terrain
+    auto* root = scene.find_node(scene.root_id());
+    auto* terrain = scene.find_node(scene.terrain_node_id());
+    IRIGE_CHECK(root != nullptr && terrain != nullptr);
+    root->transform.position = glm::vec3{10.0f, 5.0f, -3.0f};
+    terrain->transform.position = glm::vec3{2.0f, 1.0f, 4.0f};
+    const glm::mat4 terrain_world = scene.world_matrix(scene.terrain_node_id());
+    IRIGE_CHECK(std::abs(terrain_world[3][0] - 12.0f) < 1e-4f);
+    IRIGE_CHECK(std::abs(terrain_world[3][1] - 6.0f) < 1e-4f);
+    IRIGE_CHECK(std::abs(terrain_world[3][2] - 1.0f) < 1e-4f);
+    root->transform.position = glm::vec3{0.0f};
+    terrain->transform.position = glm::vec3{0.0f};
+
+    // SunLight Transform rotation syncs cleanly to SunSettings
+    auto* sun_node = scene.find_node(scene.sun_node_id());
+    IRIGE_CHECK(sun_node != nullptr);
+    sun_node->transform.rotation_deg = glm::vec3{-45.0f, 90.0f, 0.0f};
+    scene.sync_to_sun_from_node();
+    IRIGE_CHECK(std::abs(scene.sun().elevation_deg - 45.0f) < 1e-4f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - glm::radians(90.0f)) < 1e-4f);
+    scene.sun().elevation_deg = 24.0f;
+    scene.sun().azimuth_rad = 0.55f;
+    scene.sync_from_sun_to_node();
+
+    // Snapshot capture and restore remain accurate across node additions/removals & active toggles
+    const auto extra_a = scene.add_node("ExtraA", irige::scene::NodeType::Empty, scene.root_id());
+    const auto extra_b = scene.add_node("ExtraB", irige::scene::NodeType::Empty, scene.root_id());
+    scene.find_node(extra_b)->transform.position = glm::vec3{7.0f, 8.0f, 9.0f};
     const auto snap = scene.capture_snapshot(cam);
+    IRIGE_CHECK(scene.remove_node(extra_a));  // Shifts array indices!
+    scene.find_node(extra_b)->transform.position = glm::vec3{99.0f, 99.0f, 99.0f};
+    scene.find_node(extra_b)->active = false;
     cam.position.y += 25.0f;
     cam.fov_deg = 78.0f;
     scene.sun().azimuth_rad = 2.4f;
@@ -179,8 +308,24 @@ int test_scene_hierarchy() {
     IRIGE_CHECK(std::abs(cam.position.y - 38.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(cam.fov_deg - 55.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - 0.55f) < 1e-4f);
+    IRIGE_CHECK(std::abs(scene.find_node(extra_b)->transform.position.x - 7.0f) < 1e-4f);
+    IRIGE_CHECK(scene.find_node(extra_b)->active);
+    IRIGE_CHECK(scene.remove_node(extra_b));
 
-    std::cout << "[PASS] test_scene_hierarchy\n";
+    // Degenerate terrain parameters clamp cleanly with zero NaN normals
+    irige::world::HighlandConfig bad_cfg{};
+    bad_cfg.grid_size = 16;
+    bad_cfg.world_size = 0.0f;
+    bad_cfg.max_height = -10.0f;
+    bad_cfg.octaves = 0;
+    const auto safe_mesh = irige::world::generate_highland_terrain(bad_cfg);
+    IRIGE_CHECK(!safe_mesh.vertices.empty());
+    for (const auto& v : safe_mesh.vertices) {
+        IRIGE_CHECK(std::isfinite(v.position.y));
+        IRIGE_CHECK(std::isfinite(v.normal.x) && std::isfinite(v.normal.y) && std::isfinite(v.normal.z));
+    }
+
+    std::cout << "[PASS] test_scene_hierarchy_and_terrain_clamping\n";
     return 0;
 }
 
@@ -211,8 +356,8 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
     irige::scene::Scene::set_node_script(*sun, "scripts/rust_day_cycle");
     irige::scene::Scene::set_node_script(*cam_node, "scripts/cpp_camera_bob");
 
-    IRIGE_CHECK(host.sync_node(sun->id, sun->script_path, true, false));
-    IRIGE_CHECK(host.sync_node(cam_node->id, cam_node->script_path, true, false));
+    IRIGE_CHECK(host.sync_node(sun->id, sun->script_path, true, false, sun->active));
+    IRIGE_CHECK(host.sync_node(cam_node->id, cam_node->script_path, true, false, cam_node->active));
 
     IRIGE_CHECK(host.query_slot(sun->id).status == irige::scripting::ScriptStatus::Loaded);
     IRIGE_CHECK(host.query_slot(cam_node->id).status == irige::scripting::ScriptStatus::Loaded);
@@ -235,17 +380,46 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
     IRIGE_CHECK(std::abs(sun_after_play - initial_sun) > 0.05f);
     IRIGE_CHECK(std::abs(cam_y_after_play - initial_cam_y) > 0.05f);
 
+    // Disabling node->active blocks on_update AND persists across reload_all
+    sun->active = false;
+    host.set_node_active(sun->id, false, true, false);
+    host.update_all(0.5f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_after_play) < 1e-6f);
+    host.reload_all(scene, true, false);
+    IRIGE_CHECK(host.query_slot(sun->id).status == irige::scripting::ScriptStatus::Loaded);
+    host.update_all(0.5f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_after_play) < 1e-6f);
+
+    // Re-enabling node->active initializes and resumes ticks
+    sun->active = true;
+    host.set_node_active(sun->id, true, true, false);
+    IRIGE_CHECK(host.query_slot(sun->id).status == irige::scripting::ScriptStatus::Running);
+    host.update_all(0.1f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_after_play) > 0.01f);
+
     // Pause blocks on_update ticks
+    const float sun_before_pause = scene.sun().azimuth_rad;
+    const float cam_before_pause = cam.position.y;
     host.pause_all();
     IRIGE_CHECK(host.query_slot(sun->id).status == irige::scripting::ScriptStatus::Paused);
     host.update_all(0.5f);
-    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_after_play) < 1e-6f);
-    IRIGE_CHECK(std::abs(cam.position.y - cam_y_after_play) < 1e-6f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_before_pause) < 1e-6f);
+    IRIGE_CHECK(std::abs(cam.position.y - cam_before_pause) < 1e-6f);
 
     // Resume continues ticking
     host.resume_all();
     host.update_all(0.1f);
-    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_after_play) > 0.01f);
+    IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - sun_before_pause) > 0.01f);
+
+    // Sibling host shutdown must not remove this host's shadow directory
+    {
+        irige::scripting::NativeScriptHost sibling;
+        sibling.init(api, exe_dir);
+        IRIGE_CHECK(sibling.sync_node(sun->id, sun->script_path, true, false, true));
+        sibling.shutdown();
+    }
+    host.reload_all(scene, true, false);
+    IRIGE_CHECK(host.query_slot(sun->id).status == irige::scripting::ScriptStatus::Running);
 
     // Live shadow-copy hot-reload while overwriting source file on disk
     namespace fs = std::filesystem;
@@ -268,7 +442,7 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
     auto* hot_node = scene.find_node(temp_node);
     IRIGE_CHECK(hot_node != nullptr);
     irige::scene::Scene::set_node_script(*hot_node, hot_lib.string());
-    IRIGE_CHECK(host.sync_node(temp_node, hot_node->script_path, true, true));
+    IRIGE_CHECK(host.sync_node(temp_node, hot_node->script_path, true, true, true));
     const auto gen_before = host.query_slot(temp_node).generation;
 
     // Overwrite source file while loaded & running (verifies shadow copy avoids locks/SIGBUS)
@@ -283,7 +457,7 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
     host.prune_missing_nodes(scene);
     IRIGE_CHECK(host.query_slot(temp_node).status == irige::scripting::ScriptStatus::Unloaded);
 
-    // Error edge cases: missing file, empty file, empty path
+    // Error edge cases: missing file, empty file, ABI mismatch fixture, missing entry fixture, empty path
     const auto err_node = scene.add_node("ErrNode", irige::scene::NodeType::Empty, scene.root_id());
     IRIGE_CHECK(!host.sync_node(err_node, "/nonexistent/irige/missing_script.so", true, false));
     IRIGE_CHECK(host.query_slot(err_node).status == irige::scripting::ScriptStatus::Error);
@@ -293,6 +467,15 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
         std::ofstream ofs(empty_file, std::ios::binary);
     }
     IRIGE_CHECK(!host.sync_node(err_node, empty_file.string(), true, false));
+    IRIGE_CHECK(host.query_slot(err_node).status == irige::scripting::ScriptStatus::Error);
+
+    IRIGE_CHECK(host.can_resolve("fixtures/irige_bad_abi_fixture"));
+    IRIGE_CHECK(!host.sync_node(err_node, "fixtures/irige_bad_abi_fixture", true, false));
+    IRIGE_CHECK(host.query_slot(err_node).status == irige::scripting::ScriptStatus::Error);
+    IRIGE_CHECK(host.query_slot(err_node).detail.find("ABI mismatch") != std::string_view::npos);
+
+    IRIGE_CHECK(host.can_resolve("fixtures/irige_missing_entry_fixture"));
+    IRIGE_CHECK(!host.sync_node(err_node, "fixtures/irige_missing_entry_fixture", true, false));
     IRIGE_CHECK(host.query_slot(err_node).status == irige::scripting::ScriptStatus::Error);
 
     IRIGE_CHECK(host.sync_node(err_node, "", true, false));
@@ -317,7 +500,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
-    GLFWwindow* window = glfwCreateWindow(640, 480, "Irige Test Window", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(960, 640, "Irige Test Window", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         std::cout << "[SKIP] test_rhi_fbo_and_editor (OpenGL 4.5 context unavailable)\n";
@@ -391,16 +574,101 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
 
     fbo.destroy();
 
-    // Full EditorApp integration test across multiple frames
+    // Full EditorApp integration test (persist_layout=false keeps /tmp/irige_editor_layout.ini untouched)
+    ImGui::SetAllocatorFunctions(&test_imgui_alloc, &test_imgui_free, nullptr);
+
     irige::core::LinearArena arena(4u * 1024u * 1024u);
     irige::core::FrameTimer timer(1.0 / 60.0);
     irige::editor::EditorApp editor;
-    IRIGE_CHECK(editor.init(window, renderer.get(), irige::rhi::QualityPreset::Low, exe_dir, project_root));
+    IRIGE_CHECK(editor.init(window, renderer.get(), irige::rhi::QualityPreset::Low, exe_dir, project_root, false));
     IRIGE_CHECK(editor.scene().node_count() == 4);
     IRIGE_CHECK(editor.console().count() >= 3);
+
+    // Warm up dockspace + ImGui buffers across initial frames
+    for (int i = 0; i < 4; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        editor.tick_and_render(arena, timer);
+    }
+    IRIGE_CHECK(editor.viewport_framebuffer().is_valid());
+    IRIGE_CHECK(editor.viewport_framebuffer().width() > 100);
+    IRIGE_CHECK(editor.viewport_framebuffer().height() > 100);
+
+    // Verify zero per-frame C++ / ImGui heap allocations during steady-state Stopped frames
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_imgui_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
     for (int i = 0; i < 6; ++i) {
         editor.tick_and_render(arena, timer);
     }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    const std::size_t stopped_cpp_allocs = g_cpp_new_allocs.load(std::memory_order_relaxed);
+    const std::size_t stopped_imgui_allocs = g_imgui_allocs.load(std::memory_order_relaxed);
+    IRIGE_CHECK(stopped_cpp_allocs == 0);
+    IRIGE_CHECK(stopped_imgui_allocs == 0);
+
+    // Verify input isolation: when WantTextInput is active, camera stays locked
+    const glm::vec3 cam_before_input = editor.camera().position;
+    ImGui::GetIO().AddInputCharacter('w');
+    ImGui::GetIO().WantTextInput = true;
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_W, true);
+    editor.tick_and_render(arena, timer);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_W, false);
+    ImGui::GetIO().WantTextInput = false;
+    IRIGE_CHECK(glm::length(editor.camera().position - cam_before_input) < 1e-6f);
+
+    // Verify SunLight Active flag visually affects rendered FBO pixels
+    auto read_fbo_center_terrain = [&]() -> glm::ivec3 {
+        const auto& vp_fbo = editor.viewport_framebuffer();
+        const int rx = vp_fbo.width() / 2;
+        const int ry = vp_fbo.height() / 6;
+        unsigned char px[4]{};
+        vp_fbo.bind();
+        irige::rhi::gl::ReadPixels(rx, ry, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        vp_fbo.unbind();
+        return glm::ivec3{px[0], px[1], px[2]};
+    };
+    const glm::ivec3 lit_terrain_px = read_fbo_center_terrain();
+    editor.scene().find_node(editor.scene().sun_node_id())->active = false;
+    editor.tick_and_render(arena, timer);
+    const glm::ivec3 unlit_terrain_px = read_fbo_center_terrain();
+    IRIGE_CHECK(lit_terrain_px != unlit_terrain_px);
+    editor.scene().find_node(editor.scene().sun_node_id())->active = true;
+    editor.tick_and_render(arena, timer);
+
+    // Verify EditorApp Play -> Pause -> Stop simulation & zero allocations during Playing frames
+    const float sun_pre_play = editor.scene().sun().azimuth_rad;
+    const float cam_y_pre_play = editor.camera().position.y;
+    editor.enter_play_mode();
+    IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Playing);
+
+    // Prime 1 frame so Playing button/state stabilizes, then verify zero allocs during Play
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    editor.tick_and_render(arena, timer);
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_imgui_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 6; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        editor.tick_and_render(arena, timer);
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) > 0.01f);
+
+    editor.toggle_pause_mode();
+    IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Paused);
+    const float sun_at_pause = editor.scene().sun().azimuth_rad;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_at_pause) < 1e-6f);
+
+    editor.stop_play_mode();
+    IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Stopped);
+    IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) < 1e-4f);
+    IRIGE_CHECK(std::abs(editor.camera().position.y - cam_y_pre_play) < 1e-4f);
+
     IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
     editor.shutdown();
 
@@ -425,8 +693,8 @@ int main(int argc, char** argv) {
         project_root = exe_dir.parent_path();
     }
 
-    if (test_arena() != 0) return 1;
-    if (test_scene_hierarchy() != 0) return 1;
+    if (test_arena_and_console() != 0) return 1;
+    if (test_scene_hierarchy_and_terrain_clamping() != 0) return 1;
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
