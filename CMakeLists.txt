@@ -176,6 +176,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(irige_engine
     src/main.cpp
+    src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/renderer.cpp
     src/world/terrain.cpp

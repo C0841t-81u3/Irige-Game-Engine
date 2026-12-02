@@ -127,11 +127,13 @@ bool GLRenderer::init(const RendererInitDesc& desc) {
         return false;
     }
 
-    u_view_proj_   = gl::GetUniformLocation(program_, "uViewProj");
-    u_camera_pos_  = gl::GetUniformLocation(program_, "uCameraPos");
-    u_sun_dir_     = gl::GetUniformLocation(program_, "uSunDir");
-    u_sun_color_   = gl::GetUniformLocation(program_, "uSunColor");
-    u_fog_density_ = gl::GetUniformLocation(program_, "uFogDensity");
+    u_view_proj_     = gl::GetUniformLocation(program_, "uViewProj");
+    u_model_         = gl::GetUniformLocation(program_, "uModel");
+    u_normal_matrix_ = gl::GetUniformLocation(program_, "uNormalMatrix");
+    u_camera_pos_    = gl::GetUniformLocation(program_, "uCameraPos");
+    u_sun_dir_       = gl::GetUniformLocation(program_, "uSunDir");
+    u_sun_color_     = gl::GetUniformLocation(program_, "uSunColor");
+    u_fog_density_   = gl::GetUniformLocation(program_, "uFogDensity");
 
     gl::Enable(GL_DEPTH_TEST);
     gl::Enable(GL_CULL_FACE);
@@ -180,6 +182,7 @@ void GLRenderer::upload_terrain(const MeshDataView& mesh) {
 }
 
 void GLRenderer::set_wireframe(bool enabled) noexcept {
+    wireframe_ = enabled;
     gl::PolygonMode(GL_FRONT_AND_BACK, enabled ? GL_LINE : GL_FILL);
 }
 
@@ -188,6 +191,16 @@ void GLRenderer::resize(int width, int height) noexcept {
 }
 
 void GLRenderer::begin_frame() noexcept {
+    // Restore 3D pipeline state cleanly after any preceding UI pass
+    gl::Enable(GL_DEPTH_TEST);
+    gl::Enable(GL_CULL_FACE);
+    gl::CullFace(GL_BACK);
+    gl::FrontFace(GL_CCW);
+    gl::Disable(GL_BLEND);
+    gl::Disable(GL_SCISSOR_TEST);
+    gl::Enable(GL_FRAMEBUFFER_SRGB);
+    gl::PolygonMode(GL_FRONT_AND_BACK, wireframe_ ? GL_LINE : GL_FILL);
+
     // Cool alpine dusk-blue sky clear color (linear space)
     gl::ClearColor(0.24f, 0.38f, 0.56f, 1.0f);
     gl::Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -198,6 +211,17 @@ void GLRenderer::draw_terrain(const FrameUniforms& frame) noexcept {
         return;
     }
     gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
+    if (u_model_ >= 0) {
+        gl::ProgramUniformMatrix4fv(program_, u_model_, 1, GL_FALSE, glm::value_ptr(frame.model));
+    }
+    if (u_normal_matrix_ >= 0) {
+        const glm::mat3 upper(frame.model);
+        const float det = glm::determinant(upper);
+        const glm::mat3 normal_mat = (std::abs(det) > 1e-6f)
+            ? glm::transpose(glm::inverse(upper))
+            : glm::mat3(1.0f);
+        gl::ProgramUniformMatrix3fv(program_, u_normal_matrix_, 1, GL_FALSE, glm::value_ptr(normal_mat));
+    }
     gl::ProgramUniform3fv(program_, u_camera_pos_, 1, glm::value_ptr(frame.camera_pos));
     gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
     gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
@@ -206,6 +230,16 @@ void GLRenderer::draw_terrain(const FrameUniforms& frame) noexcept {
     gl::UseProgram(program_);
     gl::BindVertexArray(vao_);
     gl::DrawElements(GL_TRIANGLES, static_cast<GLsizei>(index_count_), GL_UNSIGNED_INT, nullptr);
+}
+
+void GLRenderer::begin_backbuffer_pass(int width, int height) noexcept {
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl::Disable(GL_FRAMEBUFFER_SRGB);
+    gl::Disable(GL_SCISSOR_TEST);
+    gl::PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    gl::Viewport(0, 0, width > 0 ? width : 1, height > 0 ? height : 1);
+    gl::ClearColor(0.098f, 0.114f, 0.141f, 1.0f);
+    gl::Clear(GL_COLOR_BUFFER_BIT);
 }
 
 std::unique_ptr<IRenderer> create_renderer(BackendAPI backend) {

@@ -4,14 +4,17 @@
 
 namespace irige::rhi::gl {
 
+GLenum (APIENTRY *GetError)() = nullptr;
 void (APIENTRY *Viewport)(GLint, GLint, GLsizei, GLsizei) = nullptr;
 void (APIENTRY *ClearColor)(GLfloat, GLfloat, GLfloat, GLfloat) = nullptr;
 void (APIENTRY *Clear)(GLbitfield) = nullptr;
 void (APIENTRY *Enable)(GLenum) = nullptr;
+void (APIENTRY *Disable)(GLenum) = nullptr;
 void (APIENTRY *CullFace)(GLenum) = nullptr;
 void (APIENTRY *FrontFace)(GLenum) = nullptr;
 void (APIENTRY *PolygonMode)(GLenum, GLenum) = nullptr;
 const unsigned char* (APIENTRY *GetString)(GLenum) = nullptr;
+void (APIENTRY *ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) = nullptr;
 
 void (APIENTRY *CreateVertexArrays)(GLsizei, GLuint*) = nullptr;
 void (APIENTRY *DeleteVertexArrays)(GLsizei, const GLuint*) = nullptr;
@@ -24,6 +27,22 @@ void (APIENTRY *VertexArrayElementBuffer)(GLuint, GLuint) = nullptr;
 void (APIENTRY *EnableVertexArrayAttrib)(GLuint, GLuint) = nullptr;
 void (APIENTRY *VertexArrayAttribFormat)(GLuint, GLuint, GLint, GLenum, GLboolean, GLuint) = nullptr;
 void (APIENTRY *VertexArrayAttribBinding)(GLuint, GLuint, GLuint) = nullptr;
+
+void (APIENTRY *CreateFramebuffers)(GLsizei, GLuint*) = nullptr;
+void (APIENTRY *DeleteFramebuffers)(GLsizei, const GLuint*) = nullptr;
+void (APIENTRY *BindFramebuffer)(GLenum, GLuint) = nullptr;
+void (APIENTRY *NamedFramebufferTexture)(GLuint, GLenum, GLuint, GLint) = nullptr;
+void (APIENTRY *NamedFramebufferRenderbuffer)(GLuint, GLenum, GLenum, GLuint) = nullptr;
+GLenum (APIENTRY *CheckNamedFramebufferStatus)(GLuint, GLenum) = nullptr;
+void (APIENTRY *CreateTextures)(GLenum, GLsizei, GLuint*) = nullptr;
+void (APIENTRY *GenTextures)(GLsizei, GLuint*) = nullptr;
+void (APIENTRY *DeleteTextures)(GLsizei, const GLuint*) = nullptr;
+void (APIENTRY *TextureStorage2D)(GLuint, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;
+void (APIENTRY *TextureParameteri)(GLuint, GLenum, GLint) = nullptr;
+void (APIENTRY *TextureView)(GLuint, GLenum, GLuint, GLenum, GLuint, GLuint, GLuint, GLuint) = nullptr;
+void (APIENTRY *CreateRenderbuffers)(GLsizei, GLuint*) = nullptr;
+void (APIENTRY *DeleteRenderbuffers)(GLsizei, const GLuint*) = nullptr;
+void (APIENTRY *NamedRenderbufferStorage)(GLuint, GLenum, GLsizei, GLsizei) = nullptr;
 
 GLuint (APIENTRY *CreateShader)(GLenum) = nullptr;
 void (APIENTRY *ShaderSource)(GLuint, GLsizei, const GLchar* const*, const GLint*) = nullptr;
@@ -40,6 +59,7 @@ void (APIENTRY *UseProgram)(GLuint) = nullptr;
 void (APIENTRY *DeleteProgram)(GLuint) = nullptr;
 GLint (APIENTRY *GetUniformLocation)(GLuint, const GLchar*) = nullptr;
 void (APIENTRY *ProgramUniformMatrix4fv)(GLuint, GLint, GLsizei, GLboolean, const GLfloat*) = nullptr;
+void (APIENTRY *ProgramUniformMatrix3fv)(GLuint, GLint, GLsizei, GLboolean, const GLfloat*) = nullptr;
 void (APIENTRY *ProgramUniform3fv)(GLuint, GLint, GLsizei, const GLfloat*) = nullptr;
 void (APIENTRY *ProgramUniform1f)(GLuint, GLint, GLfloat) = nullptr;
 void (APIENTRY *DrawElements)(GLenum, GLsizei, GLenum, const void*) = nullptr;
@@ -68,14 +88,17 @@ bool load_gl45(LoadProc loader) noexcept {
     }
 
     bool ok = true;
+    ok &= load_fn(loader, GetError, "glGetError");
     ok &= load_fn(loader, Viewport, "glViewport");
     ok &= load_fn(loader, ClearColor, "glClearColor");
     ok &= load_fn(loader, Clear, "glClear");
     ok &= load_fn(loader, Enable, "glEnable");
+    ok &= load_fn(loader, Disable, "glDisable");
     ok &= load_fn(loader, CullFace, "glCullFace");
     ok &= load_fn(loader, FrontFace, "glFrontFace");
     ok &= load_fn(loader, PolygonMode, "glPolygonMode");
     ok &= load_fn(loader, GetString, "glGetString");
+    ok &= load_fn(loader, ReadPixels, "glReadPixels");
 
     ok &= load_fn(loader, CreateVertexArrays, "glCreateVertexArrays");
     ok &= load_fn(loader, DeleteVertexArrays, "glDeleteVertexArrays");
@@ -88,6 +111,22 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, EnableVertexArrayAttrib, "glEnableVertexArrayAttrib");
     ok &= load_fn(loader, VertexArrayAttribFormat, "glVertexArrayAttribFormat");
     ok &= load_fn(loader, VertexArrayAttribBinding, "glVertexArrayAttribBinding");
+
+    ok &= load_fn(loader, CreateFramebuffers, "glCreateFramebuffers");
+    ok &= load_fn(loader, DeleteFramebuffers, "glDeleteFramebuffers");
+    ok &= load_fn(loader, BindFramebuffer, "glBindFramebuffer");
+    ok &= load_fn(loader, NamedFramebufferTexture, "glNamedFramebufferTexture");
+    ok &= load_fn(loader, NamedFramebufferRenderbuffer, "glNamedFramebufferRenderbuffer");
+    ok &= load_fn(loader, CheckNamedFramebufferStatus, "glCheckNamedFramebufferStatus");
+    ok &= load_fn(loader, CreateTextures, "glCreateTextures");
+    ok &= load_fn(loader, GenTextures, "glGenTextures");
+    ok &= load_fn(loader, DeleteTextures, "glDeleteTextures");
+    ok &= load_fn(loader, TextureStorage2D, "glTextureStorage2D");
+    ok &= load_fn(loader, TextureParameteri, "glTextureParameteri");
+    ok &= load_fn(loader, TextureView, "glTextureView");
+    ok &= load_fn(loader, CreateRenderbuffers, "glCreateRenderbuffers");
+    ok &= load_fn(loader, DeleteRenderbuffers, "glDeleteRenderbuffers");
+    ok &= load_fn(loader, NamedRenderbufferStorage, "glNamedRenderbufferStorage");
 
     ok &= load_fn(loader, CreateShader, "glCreateShader");
     ok &= load_fn(loader, ShaderSource, "glShaderSource");
@@ -104,6 +143,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, DeleteProgram, "glDeleteProgram");
     ok &= load_fn(loader, GetUniformLocation, "glGetUniformLocation");
     ok &= load_fn(loader, ProgramUniformMatrix4fv, "glProgramUniformMatrix4fv");
+    ok &= load_fn(loader, ProgramUniformMatrix3fv, "glProgramUniformMatrix3fv");
     ok &= load_fn(loader, ProgramUniform3fv, "glProgramUniform3fv");
     ok &= load_fn(loader, ProgramUniform1f, "glProgramUniform1f");
     ok &= load_fn(loader, DrawElements, "glDrawElements");

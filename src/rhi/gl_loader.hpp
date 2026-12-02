@@ -24,28 +24,50 @@ using GLfloat    = float;
 using GLchar     = char;
 using GLsizeiptr = std::ptrdiff_t;
 
-inline constexpr GLenum GL_FALSE               = 0;
-inline constexpr GLenum GL_TRUE                = 1;
-inline constexpr GLenum GL_TRIANGLES           = 0x0004;
-inline constexpr GLenum GL_DEPTH_TEST          = 0x0B71;
-inline constexpr GLenum GL_CULL_FACE           = 0x0B44;
-inline constexpr GLenum GL_BACK                = 0x0405;
-inline constexpr GLenum GL_CCW                 = 0x0901;
-inline constexpr GLenum GL_FRONT_AND_BACK      = 0x0408;
-inline constexpr GLenum GL_LINE                = 0x1B01;
-inline constexpr GLenum GL_FILL                = 0x1B02;
-inline constexpr GLenum GL_UNSIGNED_INT        = 0x1405;
-inline constexpr GLenum GL_FLOAT               = 0x1406;
-inline constexpr GLenum GL_COLOR_BUFFER_BIT    = 0x00004000;
-inline constexpr GLenum GL_DEPTH_BUFFER_BIT    = 0x00000100;
-inline constexpr GLenum GL_FRAGMENT_SHADER     = 0x8B30;
-inline constexpr GLenum GL_VERTEX_SHADER       = 0x8B31;
-inline constexpr GLenum GL_COMPILE_STATUS      = 0x8B81;
-inline constexpr GLenum GL_LINK_STATUS         = 0x8B82;
-inline constexpr GLenum GL_VENDOR              = 0x1F00;
-inline constexpr GLenum GL_RENDERER            = 0x1F01;
-inline constexpr GLenum GL_VERSION             = 0x1F02;
-inline constexpr GLenum GL_FRAMEBUFFER_SRGB    = 0x8DB9;
+inline constexpr GLenum GL_NO_ERROR                  = 0;
+inline constexpr GLenum GL_FALSE                     = 0;
+inline constexpr GLenum GL_TRUE                      = 1;
+inline constexpr GLenum GL_TRIANGLES                 = 0x0004;
+inline constexpr GLenum GL_DEPTH_TEST                = 0x0B71;
+inline constexpr GLenum GL_CULL_FACE                 = 0x0B44;
+inline constexpr GLenum GL_BLEND                     = 0x0BE2;
+inline constexpr GLenum GL_SCISSOR_TEST              = 0x0C11;
+inline constexpr GLenum GL_BACK                      = 0x0405;
+inline constexpr GLenum GL_CCW                       = 0x0901;
+inline constexpr GLenum GL_FRONT_AND_BACK            = 0x0408;
+inline constexpr GLenum GL_LINE                      = 0x1B01;
+inline constexpr GLenum GL_FILL                      = 0x1B02;
+inline constexpr GLenum GL_UNSIGNED_BYTE             = 0x1401;
+inline constexpr GLenum GL_UNSIGNED_INT              = 0x1405;
+inline constexpr GLenum GL_FLOAT                     = 0x1406;
+inline constexpr GLenum GL_RGBA                      = 0x1908;
+inline constexpr GLenum GL_TEXTURE_2D                = 0x0DE1;
+inline constexpr GLenum GL_TEXTURE_MAG_FILTER        = 0x2800;
+inline constexpr GLenum GL_TEXTURE_MIN_FILTER        = 0x2801;
+inline constexpr GLenum GL_TEXTURE_WRAP_S            = 0x2802;
+inline constexpr GLenum GL_TEXTURE_WRAP_T            = 0x2803;
+inline constexpr GLenum GL_LINEAR                    = 0x2601;
+inline constexpr GLenum GL_CLAMP_TO_EDGE             = 0x812F;
+inline constexpr GLenum GL_RGBA8                     = 0x8058;
+inline constexpr GLenum GL_SRGB8_ALPHA8              = 0x8C43;
+inline constexpr GLenum GL_DEPTH_COMPONENT24         = 0x81A6;
+inline constexpr GLenum GL_DEPTH24_STENCIL8          = 0x88F0;
+inline constexpr GLenum GL_COLOR_BUFFER_BIT          = 0x00004000;
+inline constexpr GLenum GL_DEPTH_BUFFER_BIT          = 0x00000100;
+inline constexpr GLenum GL_FRAGMENT_SHADER           = 0x8B30;
+inline constexpr GLenum GL_VERTEX_SHADER             = 0x8B31;
+inline constexpr GLenum GL_COMPILE_STATUS            = 0x8B81;
+inline constexpr GLenum GL_LINK_STATUS               = 0x8B82;
+inline constexpr GLenum GL_VENDOR                    = 0x1F00;
+inline constexpr GLenum GL_RENDERER                  = 0x1F01;
+inline constexpr GLenum GL_VERSION                   = 0x1F02;
+inline constexpr GLenum GL_FRAMEBUFFER_SRGB          = 0x8DB9;
+inline constexpr GLenum GL_FRAMEBUFFER               = 0x8D40;
+inline constexpr GLenum GL_RENDERBUFFER              = 0x8D41;
+inline constexpr GLenum GL_COLOR_ATTACHMENT0         = 0x8CE0;
+inline constexpr GLenum GL_DEPTH_ATTACHMENT          = 0x8D00;
+inline constexpr GLenum GL_DEPTH_STENCIL_ATTACHMENT  = 0x821A;
+inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
 
 namespace irige::rhi::gl {
 
@@ -53,16 +75,19 @@ using GenericProc = void (*)();
 using LoadProc = GenericProc (*)(const char* name);
 
 // Function pointers loaded once at context creation
+extern GLenum (APIENTRY *GetError)();
 extern void (APIENTRY *Viewport)(GLint x, GLint y, GLsizei width, GLsizei height);
 extern void (APIENTRY *ClearColor)(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 extern void (APIENTRY *Clear)(GLbitfield mask);
 extern void (APIENTRY *Enable)(GLenum cap);
+extern void (APIENTRY *Disable)(GLenum cap);
 extern void (APIENTRY *CullFace)(GLenum mode);
 extern void (APIENTRY *FrontFace)(GLenum mode);
 extern void (APIENTRY *PolygonMode)(GLenum face, GLenum mode);
 extern const unsigned char* (APIENTRY *GetString)(GLenum name);
+extern void (APIENTRY *ReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels);
 
-// OpenGL 4.5 Direct State Access (DSA)
+// OpenGL 4.5 Direct State Access (DSA) - Buffers & VAOs
 extern void (APIENTRY *CreateVertexArrays)(GLsizei n, GLuint* arrays);
 extern void (APIENTRY *DeleteVertexArrays)(GLsizei n, const GLuint* arrays);
 extern void (APIENTRY *BindVertexArray)(GLuint array);
@@ -74,6 +99,23 @@ extern void (APIENTRY *VertexArrayElementBuffer)(GLuint vaobj, GLuint buffer);
 extern void (APIENTRY *EnableVertexArrayAttrib)(GLuint vaobj, GLuint index);
 extern void (APIENTRY *VertexArrayAttribFormat)(GLuint vaobj, GLuint attribindex, GLint size, GLenum type, GLboolean normalized, GLuint relativeoffset);
 extern void (APIENTRY *VertexArrayAttribBinding)(GLuint vaobj, GLuint attribindex, GLuint bindingindex);
+
+// OpenGL 4.5 Direct State Access (DSA) - Framebuffers, Textures, Renderbuffers
+extern void (APIENTRY *CreateFramebuffers)(GLsizei n, GLuint* framebuffers);
+extern void (APIENTRY *DeleteFramebuffers)(GLsizei n, const GLuint* framebuffers);
+extern void (APIENTRY *BindFramebuffer)(GLenum target, GLuint framebuffer);
+extern void (APIENTRY *NamedFramebufferTexture)(GLuint framebuffer, GLenum attachment, GLuint texture, GLint level);
+extern void (APIENTRY *NamedFramebufferRenderbuffer)(GLuint framebuffer, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer);
+extern GLenum (APIENTRY *CheckNamedFramebufferStatus)(GLuint framebuffer, GLenum target);
+extern void (APIENTRY *CreateTextures)(GLenum target, GLsizei n, GLuint* textures);
+extern void (APIENTRY *GenTextures)(GLsizei n, GLuint* textures);
+extern void (APIENTRY *DeleteTextures)(GLsizei n, const GLuint* textures);
+extern void (APIENTRY *TextureStorage2D)(GLuint texture, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
+extern void (APIENTRY *TextureParameteri)(GLuint texture, GLenum pname, GLint param);
+extern void (APIENTRY *TextureView)(GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels, GLuint minlayer, GLuint numlayers);
+extern void (APIENTRY *CreateRenderbuffers)(GLsizei n, GLuint* renderbuffers);
+extern void (APIENTRY *DeleteRenderbuffers)(GLsizei n, const GLuint* renderbuffers);
+extern void (APIENTRY *NamedRenderbufferStorage)(GLuint renderbuffer, GLenum internalformat, GLsizei width, GLsizei height);
 
 // Shaders & Programs
 extern GLuint (APIENTRY *CreateShader)(GLenum type);
@@ -91,6 +133,7 @@ extern void (APIENTRY *UseProgram)(GLuint program);
 extern void (APIENTRY *DeleteProgram)(GLuint program);
 extern GLint (APIENTRY *GetUniformLocation)(GLuint program, const GLchar* name);
 extern void (APIENTRY *ProgramUniformMatrix4fv)(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat* value);
+extern void (APIENTRY *ProgramUniformMatrix3fv)(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat* value);
 extern void (APIENTRY *ProgramUniform3fv)(GLuint program, GLint location, GLsizei count, const GLfloat* value);
 extern void (APIENTRY *ProgramUniform1f)(GLuint program, GLint location, GLfloat v0);
 extern void (APIENTRY *DrawElements)(GLenum mode, GLsizei count, GLenum type, const void* indices);

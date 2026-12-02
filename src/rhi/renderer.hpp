@@ -39,6 +39,7 @@ struct MeshDataView {
 /// Per-frame uniform payload submitted to the active RHI backend.
 struct FrameUniforms {
     glm::mat4 view_proj{1.0f};
+    glm::mat4 model{1.0f};
     glm::vec3 camera_pos{0.0f};
     glm::vec3 sun_dir{glm::normalize(glm::vec3{0.55f, 0.38f, -0.45f})};
     glm::vec3 sun_color{3.2f, 2.45f, 1.75f};  // Golden-hour alpine sunlight (HDR radiance)
@@ -78,6 +79,7 @@ public:
 
     virtual void begin_frame() noexcept = 0;
     virtual void draw_terrain(const FrameUniforms& frame) noexcept = 0;
+    virtual void begin_backbuffer_pass(int width, int height) noexcept = 0;
 
     [[nodiscard]] virtual std::uint32_t triangle_count() const noexcept = 0;
     [[nodiscard]] virtual std::size_t vram_bytes() const noexcept = 0;
@@ -100,6 +102,7 @@ public:
 
     void begin_frame() noexcept override;
     void draw_terrain(const FrameUniforms& frame) noexcept override;
+    void begin_backbuffer_pass(int width, int height) noexcept override;
 
     [[nodiscard]] std::uint32_t triangle_count() const noexcept override { return index_count_ / 3u; }
     [[nodiscard]] std::size_t vram_bytes() const noexcept override { return vram_bytes_; }
@@ -114,9 +117,12 @@ private:
     std::uint32_t ebo_{0};
     std::uint32_t index_count_{0};
     std::size_t vram_bytes_{0};
+    bool wireframe_{false};
     RenderDeviceInfo device_info_{};
 
     int u_view_proj_{-1};
+    int u_model_{-1};
+    int u_normal_matrix_{-1};
     int u_camera_pos_{-1};
     int u_sun_dir_{-1};
     int u_sun_color_{-1};
