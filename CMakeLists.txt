@@ -176,6 +176,8 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(irige_engine
     src/main.cpp
+    src/editor/editor_app.cpp
+    src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/renderer.cpp
@@ -243,4 +245,44 @@ add_custom_target(rust_day_cycle_script ALL
     COMMENT "Building Rust native script rust_day_cycle ($<CONFIG>)"
     VERBATIM
 )
+
+# ---------------------------------------------------------------------------
+# Automated Stage 2 C++ / RHI / Scripting Tests
+# ---------------------------------------------------------------------------
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(irige_tests
+        tests/irige_stage2_tests.cpp
+        src/editor/editor_app.cpp
+        src/editor/theme.cpp
+        src/rhi/framebuffer.cpp
+        src/rhi/gl_loader.cpp
+        src/rhi/renderer.cpp
+        src/scene/scene.cpp
+        src/scripting/native_script_host.cpp
+        src/world/terrain.cpp
+    )
+
+    target_include_directories(irige_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    )
+
+    target_link_libraries(irige_tests PRIVATE
+        irige_core
+        imgui
+        glfw
+        glm::glm
+        OpenGL::GL
+    )
+
+    if(MSVC)
+        target_compile_options(irige_tests PRIVATE /W4)
+    else()
+        target_compile_options(irige_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_dependencies(irige_tests irige_engine cpp_camera_bob rust_day_cycle_script)
+    add_test(NAME irige_stage2_tests COMMAND irige_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 

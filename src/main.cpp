@@ -1,5 +1,4 @@
-#include <cmath>
-#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -7,58 +6,64 @@
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-#include <glm/glm.hpp>
 
-#include "irige/c_api.h"
 #include "core/arena.hpp"
 #include "core/timer.hpp"
+#include "editor/editor_app.hpp"
+#include "irige/c_api.h"
 #include "rhi/renderer.hpp"
-#include "scene/camera.hpp"
-#include "world/terrain.hpp"
 
 namespace {
 
-struct InputState {
-    irige::scene::Camera* camera{nullptr};
-    double last_x{0.0};
-    double last_y{0.0};
-    bool first_mouse{true};
-    bool cursor_locked{true};
-    bool wireframe{false};
-};
-
-void on_mouse_move(GLFWwindow* win, double xpos, double ypos) {
-    auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(win));
-    if (!state || !state->cursor_locked) return;
-    if (state->first_mouse) {
-        state->last_x = xpos;
-        state->last_y = ypos;
-        state->first_mouse = false;
-        return;
-    }
-    const float dx = static_cast<float>(xpos - state->last_x);
-    const float dy = static_cast<float>(ypos - state->last_y);
-    state->last_x = xpos;
-    state->last_y = ypos;
-    state->camera->rotate(dx, dy);
-}
-
-void on_scroll(GLFWwindow* win, double /*xoffset*/, double yoffset) {
-    auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(win));
-    if (state) state->camera->adjust_fov(static_cast<float>(yoffset));
-}
-
-std::string resolve_asset_path(const char* argv0, std::string_view relative_path) {
+std::filesystem::path resolve_exe_dir(const char* argv0) {
     namespace fs = std::filesystem;
+    std::error_code ec;
+    if (argv0 && *argv0) {
+        const fs::path p = fs::absolute(fs::path(argv0), ec);
+        if (!ec && p.has_parent_path()) {
+            return p.parent_path();
+        }
+    }
+    return fs::current_path(ec);
+}
+
+std::filesystem::path resolve_project_root(const std::filesystem::path& exe_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (fs::exists(cwd / "CMakeLists.txt", ec) && fs::exists(cwd / "shaders", ec)) {
+        return cwd;
+    }
+    fs::path probe = exe_dir;
+    for (int i = 0; i < 4; ++i) {
+        if (fs::exists(probe / "CMakeLists.txt", ec) && fs::exists(probe / "shaders", ec)) {
+            return probe;
+        }
+        if (!probe.has_parent_path() || probe == probe.root_path()) {
+            break;
+        }
+        probe = probe.parent_path();
+    }
+    return cwd.empty() ? exe_dir : cwd;
+}
+
+std::string resolve_asset_path(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root,
+    std::string_view relative_path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
     const fs::path rel(relative_path);
-    if (fs::exists(rel)) {
+    if (fs::exists(rel, ec)) {
         return rel.string();
     }
-    if (argv0 && *argv0) {
-        const fs::path exe_relative = fs::path(argv0).parent_path() / rel;
-        if (fs::exists(exe_relative)) {
-            return exe_relative.string();
-        }
+    const fs::path exe_rel = exe_dir / rel;
+    if (fs::exists(exe_rel, ec)) {
+        return exe_rel.string();
+    }
+    const fs::path root_rel = project_root / rel;
+    if (fs::exists(root_rel, ec)) {
+        return root_rel.string();
     }
     return rel.string();
 }
@@ -77,15 +82,17 @@ irige::rhi::QualityPreset parse_quality_arg(int argc, char** argv) {
     return QualityPreset::Medium;
 }
 
-irige::rhi::QualityPreset next_quality_preset(irige::rhi::QualityPreset current) noexcept {
-    using irige::rhi::QualityPreset;
-    switch (current) {
-        case QualityPreset::Low:    return QualityPreset::Medium;
-        case QualityPreset::Medium: return QualityPreset::High;
-        case QualityPreset::High:   return QualityPreset::Ultra;
-        case QualityPreset::Ultra:  return QualityPreset::Low;
+std::uint64_t parse_max_frames_arg(int argc, char** argv) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i]) == "--max-frames") {
+            char* end = nullptr;
+            const unsigned long long val = std::strtoull(argv[i + 1], &end, 10);
+            if (end != argv[i + 1] && *end == '\0') {
+                return static_cast<std::uint64_t>(val);
+            }
+        }
     }
-    return QualityPreset::Medium;
+    return 0;
 }
 
 }  // namespace
@@ -107,7 +114,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "Irige Game Engine | Stage 1", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1440, 860, "Irige Game Engine | Editor", nullptr, nullptr);
     if (!window) {
         std::cerr << "[Engine] Failed to create OpenGL 4.5 window\n";
         glfwTerminate();
@@ -115,6 +122,9 @@ int main(int argc, char** argv) {
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);  // VSync enabled for smooth frame pacing
+
+    const std::filesystem::path exe_dir = resolve_exe_dir(argc > 0 ? argv[0] : nullptr);
+    const std::filesystem::path project_root = resolve_project_root(exe_dir);
 
     auto renderer = irige::rhi::create_renderer(irige::rhi::BackendAPI::OpenGL45);
     if (!renderer) {
@@ -126,8 +136,8 @@ int main(int argc, char** argv) {
     irige::rhi::RendererInitDesc init_desc{};
     init_desc.backend = irige::rhi::BackendAPI::OpenGL45;
     init_desc.proc_loader = glfwGetProcAddress;
-    init_desc.vert_shader_path = resolve_asset_path(argc > 0 ? argv[0] : nullptr, "shaders/pbr_terrain.vert");
-    init_desc.frag_shader_path = resolve_asset_path(argc > 0 ? argv[0] : nullptr, "shaders/pbr_terrain.frag");
+    init_desc.vert_shader_path = resolve_asset_path(exe_dir, project_root, "shaders/pbr_terrain.vert");
+    init_desc.frag_shader_path = resolve_asset_path(exe_dir, project_root, "shaders/pbr_terrain.frag");
 
     if (!renderer->init(init_desc)) {
         glfwDestroyWindow(window);
@@ -135,128 +145,31 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const auto& dev = renderer->device_info();
-    std::cout << "[RHI/OpenGL45] GPU: " << dev.renderer << " (" << dev.vendor << ")\n"
-              << "[RHI/OpenGL45] OpenGL: " << dev.api_version << "\n";
-
-    // 16 MB pre-allocated per-frame scratch arena (zero heap allocations inside main loop)
+    // 16 MB pre-allocated per-frame scratch arena (zero heap allocations inside render loop)
     irige::core::LinearArena frame_arena(16u * 1024u * 1024u);
     irige::core::FrameTimer timer(1.0 / 60.0);
-    irige::scene::Camera camera;
 
-    irige::rhi::QualityPreset quality = parse_quality_arg(argc, argv);
-    irige::world::HighlandConfig terrain_cfg = irige::world::make_highland_config(quality);
-    {
-        const irige::world::TerrainMesh terrain = irige::world::generate_highland_terrain(terrain_cfg);
-        renderer->upload_terrain(terrain.as_view());
-        std::cout << "[World] Terrain quality=" << irige::rhi::quality_preset_name(quality)
-                  << " (" << terrain_cfg.grid_size << "x" << terrain_cfg.grid_size << ", "
-                  << renderer->triangle_count() << " tris, "
-                  << (renderer->vram_bytes() / (1024.0 * 1024.0)) << " MB VRAM)\n";
+    const irige::rhi::QualityPreset quality = parse_quality_arg(argc, argv);
+    const std::uint64_t max_frames = parse_max_frames_arg(argc, argv);
+
+    irige::editor::EditorApp editor;
+    if (!editor.init(window, renderer.get(), quality, exe_dir, project_root)) {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
     }
 
-    InputState input{&camera};
-    glfwSetWindowUserPointer(window, &input);
-    glfwSetCursorPosCallback(window, on_mouse_move);
-    glfwSetScrollCallback(window, on_scroll);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-
-    bool prev_f1 = false;
-    bool prev_f2 = false;
-    bool prev_tab = false;
-    float sun_angle = 0.55f;
-    double hud_timer = 0.0;
-
+    std::uint64_t frame_num = 0;
     while (!glfwWindowShouldClose(window)) {
-        frame_arena.reset();
-        const double dt = timer.tick();
-        glfwPollEvents();
-
-        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+        editor.tick_and_render(frame_arena, timer);
+        ++frame_num;
+        if (max_frames > 0 && frame_num >= max_frames) {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
-
-        // F1 toggles wireframe
-        const bool f1 = glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS;
-        if (f1 && !prev_f1) {
-            input.wireframe = !input.wireframe;
-            renderer->set_wireframe(input.wireframe);
-        }
-        prev_f1 = f1;
-
-        // F2 cycles terrain detail preset (scales from integrated GPUs to flagship hardware)
-        const bool f2 = glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS;
-        if (f2 && !prev_f2) {
-            quality = next_quality_preset(quality);
-            terrain_cfg = irige::world::make_highland_config(quality, terrain_cfg.seed);
-            const irige::world::TerrainMesh terrain = irige::world::generate_highland_terrain(terrain_cfg);
-            renderer->upload_terrain(terrain.as_view());
-        }
-        prev_f2 = f2;
-
-        // Tab releases/locks mouse cursor
-        const bool tab = glfwGetKey(window, GLFW_KEY_TAB) == GLFW_PRESS;
-        if (tab && !prev_tab) {
-            input.cursor_locked = !input.cursor_locked;
-            input.first_mouse = true;
-            glfwSetInputMode(window, GLFW_CURSOR, input.cursor_locked ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-        }
-        prev_tab = tab;
-
-        // Fixed-timestep simulation updates (camera + sun azimuth)
-        while (timer.consume_fixed_step()) {
-            const float fdt = static_cast<float>(timer.fixed_dt());
-            const float fwd = (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS ? 1.0f : 0.0f)
-                            - (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS ? 1.0f : 0.0f);
-            const float str = (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS ? 1.0f : 0.0f)
-                            - (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS ? 1.0f : 0.0f);
-            const float up  = (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS ? 1.0f : 0.0f)
-                            - (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS ? 1.0f : 0.0f);
-            const bool sprint = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS;
-
-            camera.move(fwd, str, up, fdt, sprint);
-
-            // Keep camera above terrain surface
-            const float ground_y = irige::world::sample_highland_height(camera.position.x, camera.position.z, terrain_cfg);
-            if (camera.position.y < ground_y + 2.2f) {
-                camera.position.y = ground_y + 2.2f;
-            }
-
-            if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS)  sun_angle -= 0.7f * fdt;
-            if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS) sun_angle += 0.7f * fdt;
-        }
-
-        int fb_w = 1, fb_h = 1;
-        glfwGetFramebufferSize(window, &fb_w, &fb_h);
-        renderer->resize(fb_w, fb_h);
-        renderer->begin_frame();
-
-        // Allocate per-frame uniform packet from the LinearArena (zero malloc)
-        auto frame_slot = frame_arena.alloc_array<irige::rhi::FrameUniforms>(1);
-        auto& frame = frame_slot[0];
-        const float aspect = static_cast<float>(fb_w) / static_cast<float>(fb_h > 0 ? fb_h : 1);
-        frame.view_proj = camera.projection_matrix(aspect) * camera.view_matrix();
-        frame.camera_pos = camera.position;
-        frame.sun_dir = glm::normalize(glm::vec3{std::cos(sun_angle), 0.42f, std::sin(sun_angle)});
-        frame.sun_color = glm::vec3{3.2f, 2.45f, 1.75f};
-        frame.fog_density = 0.0042f;
-
-        renderer->draw_terrain(frame);
-        glfwSwapBuffers(window);
-
-        hud_timer += dt;
-        if (hud_timer >= 0.35) {
-            hud_timer = 0.0;
-            char title[192];
-            std::snprintf(title, sizeof(title),
-                "Irige Game Engine | %s | %.0f FPS (%.2f ms) | %u tris | Arena: %zu B",
-                irige::rhi::quality_preset_name(quality),
-                timer.smoothed_fps(), timer.smoothed_ms(),
-                renderer->triangle_count(), frame_arena.used_bytes());
-            glfwSetWindowTitle(window, title);
-        }
     }
 
+    editor.shutdown();
+    renderer.reset();
     glfwDestroyWindow(window);
     glfwTerminate();
     return 0;
