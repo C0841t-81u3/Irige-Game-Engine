@@ -80,7 +80,8 @@ bool EditorApp::init(
     rhi::IRenderer* renderer,
     rhi::QualityPreset initial_quality,
     const std::filesystem::path& exe_dir,
-    const std::filesystem::path& project_root) {
+    const std::filesystem::path& project_root,
+    bool persist_layout) {
     window_ = window;
     renderer_ = renderer;
     exe_dir_ = exe_dir;
@@ -120,11 +121,17 @@ bool EditorApp::init(
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
     std::error_code ec;
-    const auto tmp = std::filesystem::temp_directory_path(ec);
-    const std::filesystem::path ini_file = (ec ? exe_dir_ : tmp) / "irige_editor_layout.ini";
-    ini_path_ = ini_file.string();
-    ini_existed_on_startup_ = std::filesystem::exists(ini_file, ec);
-    io.IniFilename = ini_path_.c_str();
+    if (persist_layout) {
+        const auto tmp = std::filesystem::temp_directory_path(ec);
+        const std::filesystem::path ini_file = (ec ? exe_dir_ : tmp) / "irige_editor_layout.ini";
+        ini_path_ = ini_file.string();
+        ini_existed_on_startup_ = std::filesystem::exists(ini_file, ec);
+        io.IniFilename = ini_path_.c_str();
+    } else {
+        ini_path_.clear();
+        ini_existed_on_startup_ = false;
+        io.IniFilename = nullptr;
+    }
 
     float xscale = 1.0f;
     float yscale = 1.0f;
@@ -178,13 +185,13 @@ void EditorApp::attach_default_example_scripts() {
     if (script_host_.can_resolve("scripts/rust_day_cycle")) {
         if (scene::SceneNode* sun = scene_.find_node(scene_.sun_node_id())) {
             scene::Scene::set_node_script(*sun, "scripts/rust_day_cycle");
-            script_host_.sync_node(sun->id, sun->script_path, sun->script_enabled, false);
+            script_host_.sync_node(sun->id, sun->script_path, sun->script_enabled, false, sun->active);
         }
     }
     if (script_host_.can_resolve("scripts/cpp_camera_bob")) {
         if (scene::SceneNode* cam = scene_.find_node(scene_.camera_node_id())) {
             scene::Scene::set_node_script(*cam, "scripts/cpp_camera_bob");
-            script_host_.sync_node(cam->id, cam->script_path, cam->script_enabled, false);
+            script_host_.sync_node(cam->id, cam->script_path, cam->script_enabled, false, cam->active);
         }
     }
 }
@@ -249,6 +256,8 @@ int EditorApp::api_set_node_transform(void* ctx, IrigeNodeId node_id, const Irig
 
     if (node_id == self->scene_.camera_node_id()) {
         self->scene_.sync_to_camera(self->camera_);
+    } else if (node_id == self->scene_.sun_node_id()) {
+        self->scene_.sync_to_sun_from_node();
     }
     return 1;
 }
@@ -268,9 +277,7 @@ void EditorApp::api_set_sun_angle(void* ctx, float angle_radians) {
         wrapped += kTwoPi;
     }
     self->scene_.sun().azimuth_rad = wrapped;
-    if (scene::SceneNode* sun_node = self->scene_.find_node(self->scene_.sun_node_id())) {
-        sun_node->transform.rotation_deg.y = glm::degrees(wrapped);
-    }
+    self->scene_.sync_from_sun_to_node();
 }
 
 void EditorApp::regenerate_terrain() {
@@ -300,8 +307,9 @@ void EditorApp::refresh_asset_browser() {
 
     namespace fs = std::filesystem;
     std::error_code ec;
+    browser_dir_ = browser_dir_.lexically_normal();
     if (!fs::exists(browser_dir_, ec) || !fs::is_directory(browser_dir_, ec)) {
-        browser_dir_ = project_root_;
+        browser_dir_ = project_root_.lexically_normal();
     }
     copy_cstr(browser_dir_display_, sizeof(browser_dir_display_), browser_dir_.string());
 
@@ -370,8 +378,25 @@ void EditorApp::stop_play_mode() {
         scene_.restore_snapshot(play_snapshot_, camera_);
         has_play_snapshot_ = false;
     }
+    for (const auto& node : scene_.nodes()) {
+        script_host_.set_node_active(node.id, node.active, false, false);
+    }
     sim_state_ = SimulationState::Stopped;
     log_message(IRIGE_LOG_INFO, "[Simulation] Stopped and restored edit-mode state");
+}
+
+void EditorApp::reload_scripts() {
+    const bool is_playing = (sim_state_ == SimulationState::Playing);
+    const bool is_paused = (sim_state_ == SimulationState::Paused);
+    script_host_.reload_all(scene_, is_playing, is_paused);
+    refresh_asset_browser();
+}
+
+void EditorApp::set_wireframe(bool enabled) noexcept {
+    wireframe_ = enabled;
+    if (renderer_) {
+        renderer_->set_wireframe(wireframe_);
+    }
 }
 
 void EditorApp::build_default_dock_layout(unsigned int dockspace_id, float width, float height) {
@@ -501,8 +526,7 @@ void EditorApp::draw_top_toolbar(const core::LinearArena& frame_arena, const cor
     ImGui::SameLine(0.0f, 16.0f);
 
     if (ImGui::Button("Reload Scripts")) {
-        script_host_.reload_all(scene_, is_playing, is_paused);
-        refresh_asset_browser();
+        reload_scripts();
     }
     ImGui::SameLine();
 
@@ -511,8 +535,7 @@ void EditorApp::draw_top_toolbar(const core::LinearArena& frame_arena, const cor
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kAccentBlue);
     }
     if (ImGui::Button(wireframe_ ? "Wireframe" : "Shaded")) {
-        wireframe_ = !wireframe_;
-        renderer_->set_wireframe(wireframe_);
+        set_wireframe(!wireframe_);
     }
     if (wireframe_) {
         ImGui::PopStyleColor(2);
@@ -671,9 +694,15 @@ void EditorApp::draw_inspector_panel() {
         scene_.sync_from_camera(camera_);
     }
 
+    const bool is_playing = (sim_state_ == SimulationState::Playing);
+    const bool is_paused = (sim_state_ == SimulationState::Paused);
+    const bool is_sim_active = is_playing || is_paused;
+
     ImGui::TextColored(theme::kAccentBlueHover, "%s", scene::node_type_label(node->type));
     ImGui::SameLine();
-    ImGui::Checkbox("Active", &node->active);
+    if (ImGui::Checkbox("Active", &node->active)) {
+        script_host_.set_node_active(node->id, node->active, is_playing, is_paused);
+    }
 
     if (is_core_scene_node(scene_, node->id)) {
         ImGui::Text("Name: %s", node->name);
@@ -689,8 +718,12 @@ void EditorApp::draw_inspector_panel() {
         xform_changed |= ImGui::DragFloat3("Rotation", &node->transform.rotation_deg.x, 0.5f);
         xform_changed |= ImGui::DragFloat3("Scale", &node->transform.scale.x, 0.05f, 0.01f, 100.0f);
 
-        if (xform_changed && node->id == scene_.camera_node_id()) {
-            scene_.sync_to_camera(camera_);
+        if (xform_changed) {
+            if (node->id == scene_.camera_node_id()) {
+                scene_.sync_to_camera(camera_);
+            } else if (node->id == scene_.sun_node_id()) {
+                scene_.sync_to_sun_from_node();
+            }
         }
     }
 
@@ -755,10 +788,10 @@ void EditorApp::draw_inspector_panel() {
     }
 
     if (ImGui::CollapsingHeader("Native Script", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const bool is_sim_active = (sim_state_ == SimulationState::Playing || sim_state_ == SimulationState::Paused);
         if (ImGui::Checkbox("Script Enabled", &node->script_enabled)) {
-            script_host_.sync_node(node->id, node->script_path, node->script_enabled, is_sim_active);
-            if (sim_state_ == SimulationState::Paused) {
+            script_host_.sync_node(node->id, node->script_path, node->script_enabled,
+                                   is_sim_active && node->active, node->active);
+            if (is_paused) {
                 script_host_.pause_all();
             }
         }
@@ -771,8 +804,9 @@ void EditorApp::draw_inspector_panel() {
             ImGuiInputTextFlags_EnterReturnsTrue);
 
         if (enter_pressed || ImGui::Button("Load / Apply")) {
-            script_host_.sync_node(node->id, node->script_path, node->script_enabled, is_sim_active);
-            if (sim_state_ == SimulationState::Paused) {
+            script_host_.sync_node(node->id, node->script_path, node->script_enabled,
+                                   is_sim_active && node->active, node->active);
+            if (is_paused) {
                 script_host_.pause_all();
             }
         }
@@ -852,6 +886,10 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
     }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 img_size(std::max(1.0f, avail.x), std::max(1.0f, avail.y));
+    const ImVec2 canvas_min = ImGui::GetCursorScreenPos();
+    const ImVec2 canvas_max(canvas_min.x + img_size.x, canvas_min.y + img_size.y);
+
     const ImGuiIO& io = ImGui::GetIO();
     const int target_w = std::max(1, static_cast<int>(avail.x * io.DisplayFramebufferScale.x + 0.5f));
     const int target_h = std::max(1, static_cast<int>(avail.y * io.DisplayFramebufferScale.y + 0.5f));
@@ -859,8 +897,9 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
 
     const bool vp_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     const bool vp_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+    const bool canvas_hovered = vp_hovered && ImGui::IsMouseHoveringRect(canvas_min, canvas_max);
 
-    if (vp_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (canvas_hovered && !ImGui::IsAnyItemActive() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         viewport_looking_ = true;
         ImGui::SetWindowFocus();
     }
@@ -876,12 +915,12 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
         }
     }
 
-    if (vp_hovered && !io.WantTextInput && io.MouseWheel != 0.0f) {
+    if (canvas_hovered && !io.WantTextInput && io.MouseWheel != 0.0f) {
         camera_.adjust_fov(io.MouseWheel);
     }
 
     const bool allow_camera_controls =
-        (viewport_looking_ || (vp_hovered && vp_focused)) &&
+        (viewport_looking_ || (canvas_hovered && vp_focused)) &&
         !io.WantTextInput &&
         !ImGui::IsAnyItemActive();
 
@@ -894,33 +933,35 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
         const float aspect = static_cast<float>(viewport_fbo_.width()) /
                              static_cast<float>(std::max(1, viewport_fbo_.height()));
         frame.view_proj = camera_.projection_matrix(aspect) * camera_.view_matrix();
-        if (const scene::SceneNode* terrain_node = scene_.find_node(scene_.terrain_node_id())) {
-            frame.model = terrain_node->active ? terrain_node->transform.matrix() : glm::mat4(1.0f);
-        }
+        const scene::SceneNode* terrain_node = scene_.find_node(scene_.terrain_node_id());
+        const bool terrain_active = !terrain_node || terrain_node->active;
+        frame.model = terrain_active ? scene_.world_matrix(scene_.terrain_node_id()) : glm::mat4(1.0f);
         frame.camera_pos = camera_.position;
         frame.sun_dir = scene_.sun().direction();
-        frame.sun_color = scene_.sun().hdr_radiance();
+        const scene::SceneNode* sun_node = scene_.find_node(scene_.sun_node_id());
+        const bool sun_active = !sun_node || sun_node->active;
+        frame.sun_color = sun_active ? scene_.sun().hdr_radiance() : glm::vec3(0.0f);
         frame.fog_density = scene_.sun().fog_density;
 
         viewport_fbo_.bind();
         renderer_->resize(viewport_fbo_.width(), viewport_fbo_.height());
         renderer_->begin_frame();
-        if (const scene::SceneNode* terrain_node = scene_.find_node(scene_.terrain_node_id());
-            !terrain_node || terrain_node->active) {
+        if (terrain_active) {
             renderer_->draw_terrain(frame);
         }
         viewport_fbo_.unbind();
     }
 
-    const ImVec2 img_size(std::max(1.0f, avail.x), std::max(1.0f, avail.y));
-    ImGui::Image(
-        ImTextureRef(static_cast<ImTextureID>(viewport_fbo_.display_texture())),
-        img_size,
-        ImVec2(0.0f, 1.0f),
-        ImVec2(1.0f, 0.0f));
+    if (viewport_fbo_.is_valid()) {
+        ImGui::Image(
+            ImTextureRef(static_cast<ImTextureID>(viewport_fbo_.display_texture())),
+            img_size,
+            ImVec2(0.0f, 1.0f),
+            ImVec2(1.0f, 0.0f));
+    }
 
     // Subtle navigation overlay hint
-    const ImVec2 rect_min = ImGui::GetItemRectMin();
+    const ImVec2 rect_min = viewport_fbo_.is_valid() ? ImGui::GetItemRectMin() : canvas_min;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const char* hint = viewport_looking_
         ? "Looking (RMB)  |  WASD / Q / E Fly  |  Shift: Sprint"
@@ -972,7 +1013,8 @@ void EditorApp::draw_asset_browser_panel() {
         if (scene::SceneNode* target = scene_.find_node(selected_node_id_)) {
             scene::Scene::set_node_script(*target, entry.full_path);
             const bool is_sim_active = (sim_state_ == SimulationState::Playing || sim_state_ == SimulationState::Paused);
-            script_host_.sync_node(target->id, target->script_path, target->script_enabled, is_sim_active);
+            script_host_.sync_node(target->id, target->script_path, target->script_enabled,
+                                   is_sim_active && target->active, target->active);
             if (sim_state_ == SimulationState::Paused) {
                 script_host_.pause_all();
             }
@@ -980,11 +1022,13 @@ void EditorApp::draw_asset_browser_panel() {
     }
     ImGui::EndDisabled();
 
-    ImGui::SameLine();
-    ImGui::TextColored(theme::kTextMuted, "%s", browser_dir_display_);
+    ImGui::TextColored(theme::kTextMuted, "Path: %s", browser_dir_display_);
     ImGui::Separator();
 
     ImGui::BeginChild("##AssetBrowserList", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+    if (browser_entries_.empty()) {
+        ImGui::TextColored(theme::kTextMuted, "(empty directory)");
+    }
     for (std::size_t i = 0; i < browser_entries_.size(); ++i) {
         const auto& entry = browser_entries_[i];
         const bool is_sel = (static_cast<int>(i) == selected_browser_index_);
@@ -1007,7 +1051,9 @@ void EditorApp::draw_asset_browser_panel() {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kSuccessGreen);
         }
 
+        ImGui::PushID(static_cast<int>(i));
         const bool clicked = ImGui::Selectable(row_label, is_sel, ImGuiSelectableFlags_AllowDoubleClick);
+        ImGui::PopID();
         if (pushed_color) {
             ImGui::PopStyleColor();
         }
@@ -1024,7 +1070,8 @@ void EditorApp::draw_asset_browser_panel() {
                         scene::Scene::set_node_script(*target, entry.full_path);
                         const bool is_sim_active =
                             (sim_state_ == SimulationState::Playing || sim_state_ == SimulationState::Paused);
-                        script_host_.sync_node(target->id, target->script_path, target->script_enabled, is_sim_active);
+                        script_host_.sync_node(target->id, target->script_path, target->script_enabled,
+                                               is_sim_active && target->active, target->active);
                         if (sim_state_ == SimulationState::Paused) {
                             script_host_.pause_all();
                         }
@@ -1043,7 +1090,7 @@ void EditorApp::draw_output_console_panel() {
 
     if (ImGui::Button("Clear")) {
         console_.clear();
-        last_console_count_ = 0;
+        last_console_seq_ = console_.sequence();
     }
     ImGui::SameLine();
     ImGui::Checkbox("INFO", &show_info_);
@@ -1077,10 +1124,11 @@ void EditorApp::draw_output_console_panel() {
         ImGui::TextUnformatted(e.message);
     }
 
-    if (console_auto_scroll_ && total != last_console_count_) {
+    const std::uint64_t seq = console_.sequence();
+    if (console_auto_scroll_ && seq != last_console_seq_) {
         ImGui::SetScrollHereY(1.0f);
     }
-    last_console_count_ = total;
+    last_console_seq_ = seq;
     ImGui::EndChild();
 
     ImGui::End();
@@ -1111,8 +1159,7 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
 
     const bool f1 = !io.WantTextInput && (glfwGetKey(window_, GLFW_KEY_F1) == GLFW_PRESS);
     if (f1 && !prev_f1_) {
-        wireframe_ = !wireframe_;
-        renderer_->set_wireframe(wireframe_);
+        set_wireframe(!wireframe_);
     }
     prev_f1_ = f1;
 

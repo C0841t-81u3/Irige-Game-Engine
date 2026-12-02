@@ -27,7 +27,7 @@ enum class SimulationState : std::uint8_t {
 
 struct CachedAssetEntry {
     char name[128]{};
-    char full_path[512]{};
+    char full_path[1024]{};
     std::uint64_t size_bytes{0};
     bool is_directory{false};
     bool is_script_library{false};
@@ -48,16 +48,31 @@ public:
         rhi::IRenderer* renderer,
         rhi::QualityPreset initial_quality,
         const std::filesystem::path& exe_dir,
-        const std::filesystem::path& project_root);
+        const std::filesystem::path& project_root,
+        bool persist_layout = true);
 
     void shutdown() noexcept;
 
     void tick_and_render(core::LinearArena& frame_arena, core::FrameTimer& timer);
 
+    void enter_play_mode();
+    void toggle_pause_mode();
+    void stop_play_mode();
+    void reload_scripts();
+    void set_wireframe(bool enabled) noexcept;
+
+    [[nodiscard]] bool is_wireframe() const noexcept { return wireframe_; }
     [[nodiscard]] scene::Scene& scene() noexcept { return scene_; }
     [[nodiscard]] const scene::Scene& scene() const noexcept { return scene_; }
+    [[nodiscard]] scene::Camera& camera() noexcept { return camera_; }
+    [[nodiscard]] const scene::Camera& camera() const noexcept { return camera_; }
     [[nodiscard]] ConsoleLog& console() noexcept { return console_; }
+    [[nodiscard]] const rhi::Framebuffer& viewport_framebuffer() const noexcept { return viewport_fbo_; }
+    [[nodiscard]] scripting::NativeScriptHost& script_host() noexcept { return script_host_; }
+    [[nodiscard]] const scripting::NativeScriptHost& script_host() const noexcept { return script_host_; }
     [[nodiscard]] SimulationState simulation_state() const noexcept { return sim_state_; }
+    [[nodiscard]] scene::NodeId selected_node_id() const noexcept { return selected_node_id_; }
+    void select_node(scene::NodeId id) noexcept { selected_node_id_ = id; }
 
 private:
     void build_default_dock_layout(unsigned int dockspace_id, float width, float height);
@@ -73,9 +88,6 @@ private:
     void step_simulation(core::FrameTimer& timer, bool allow_camera_controls);
     void regenerate_terrain();
     void refresh_asset_browser();
-    void enter_play_mode();
-    void toggle_pause_mode();
-    void stop_play_mode();
     void attach_default_example_scripts();
     void log_message(IrigeLogLevel level, const char* msg) noexcept;
 
@@ -116,7 +128,7 @@ private:
     double elapsed_time_{0.0};
 
     // Cached Asset Browser directory entries (updated only on navigation/refresh, never per-frame)
-    char browser_dir_display_[512]{};
+    char browser_dir_display_[1024]{};
     std::vector<CachedAssetEntry> browser_entries_{};
     int selected_browser_index_{-1};
 
@@ -125,7 +137,7 @@ private:
     bool show_warn_{true};
     bool show_error_{true};
     bool console_auto_scroll_{true};
-    std::size_t last_console_count_{0};
+    std::uint64_t last_console_seq_{0};
 };
 
 }  // namespace irige::editor

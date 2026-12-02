@@ -38,6 +38,7 @@ public:
         if (count_ < kCapacity) {
             ++count_;
         }
+        ++sequence_;
 
         if (echo_stdout) {
             const char* tag = level == IRIGE_LOG_ERROR ? "[ERROR] " : (level == IRIGE_LOG_WARN ? "[WARN] " : "[INFO] ");
@@ -52,9 +53,11 @@ public:
     void clear() noexcept {
         write_idx_ = 0;
         count_ = 0;
+        ++sequence_;
     }
 
     [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] std::uint64_t sequence() const noexcept { return sequence_; }
 
     /// Returns entry in chronological order (0 = oldest retained, count() - 1 = newest).
     [[nodiscard]] const LogEntry& at(std::size_t chronological_index) const noexcept {
@@ -67,6 +70,7 @@ private:
     std::array<LogEntry, kCapacity> entries_{};
     std::size_t write_idx_{0};
     std::size_t count_{0};
+    std::uint64_t sequence_{0};
 };
 
 }  // namespace irige::editor
