@@ -1,0 +1,16 @@
+[package]
+name = "rust_day_cycle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Example hot-reloadable Rust native script for Irige Game Engine."
+
+[workspace]
+
+[lib]
+name = "rust_day_cycle"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1

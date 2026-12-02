@@ -180,6 +180,7 @@ add_executable(irige_engine
     src/rhi/gl_loader.cpp
     src/rhi/renderer.cpp
     src/scene/scene.cpp
+    src/scripting/native_script_host.cpp
     src/world/terrain.cpp
 )
 
@@ -208,5 +209,38 @@ add_custom_command(TARGET irige_engine POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         "$<TARGET_FILE_DIR:irige_engine>/shaders"
     COMMENT "Copying GLSL shaders to build output directory"
+)
+
+# ---------------------------------------------------------------------------
+# Example Native Scripts (Rust cdylib + C++20 shared library)
+# ---------------------------------------------------------------------------
+add_subdirectory(examples/scripts/cpp_camera_bob)
+
+if(WIN32)
+    set(IRIGE_RUST_DAY_CYCLE_FILENAME "rust_day_cycle.dll")
+elseif(APPLE)
+    set(IRIGE_RUST_DAY_CYCLE_FILENAME "librust_day_cycle.dylib")
+else()
+    set(IRIGE_RUST_DAY_CYCLE_FILENAME "librust_day_cycle.so")
+endif()
+
+set(IRIGE_RUST_DAY_CYCLE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/examples/scripts/rust_day_cycle/Cargo.toml")
+set(IRIGE_RUST_DAY_CYCLE_ACTIVE_LIB
+    "${IRIGE_RUST_PROFILE_ROOT}/$<IF:$<CONFIG:Debug>,debug,release>/${IRIGE_RUST_DAY_CYCLE_FILENAME}"
+)
+
+add_custom_target(rust_day_cycle_script ALL
+    COMMAND "${CARGO_EXECUTABLE}" build
+        --manifest-path "${IRIGE_RUST_DAY_CYCLE_MANIFEST}"
+        --target-dir "${IRIGE_RUST_TARGET_DIR}"
+        ${IRIGE_CARGO_TARGET_ARGS}
+        --profile "$<IF:$<CONFIG:Debug>,dev,release>"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:irige_engine>/scripts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${IRIGE_RUST_DAY_CYCLE_ACTIVE_LIB}"
+        "$<TARGET_FILE_DIR:irige_engine>/scripts/${IRIGE_RUST_DAY_CYCLE_FILENAME}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "Building Rust native script rust_day_cycle ($<CONFIG>)"
+    VERBATIM
 )
 
