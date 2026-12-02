@@ -45,6 +45,8 @@ pub struct IrigeEngineAPI {
     >,
     pub get_sun_angle: Option<unsafe extern "C" fn(ctx: *mut c_void) -> f32>,
     pub set_sun_angle: Option<unsafe extern "C" fn(ctx: *mut c_void, angle_radians: f32)>,
+    pub get_entity_count: Option<unsafe extern "C" fn(ctx: *mut c_void) -> u32>,
+    pub spawn_swarm: Option<unsafe extern "C" fn(ctx: *mut c_void, count: u32) -> u32>,
 }
 
 #[repr(C)]

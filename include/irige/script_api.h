@@ -55,6 +55,9 @@ typedef struct IrigeEngineAPI {
 
     float (*get_sun_angle)(void* ctx);
     void (*set_sun_angle)(void* ctx, float angle_radians);
+
+    uint32_t (*get_entity_count)(void* ctx);
+    uint32_t (*spawn_swarm)(void* ctx, uint32_t count);
 } IrigeEngineAPI;
 
 /** Lifecycle vtable returned by irige_script_entry() in every script library. */
