@@ -39,7 +39,9 @@ public:
     [[nodiscard]] std::uint32_t depth_renderbuffer() const noexcept { return depth_rbo_; }
     [[nodiscard]] int width() const noexcept { return width_; }
     [[nodiscard]] int height() const noexcept { return height_; }
-    [[nodiscard]] bool is_valid() const noexcept { return fbo_ != 0 && color_texture_ != 0 && depth_rbo_ != 0; }
+    [[nodiscard]] bool is_valid() const noexcept {
+        return fbo_ != 0 && color_texture_ != 0 && display_texture_ != 0 && depth_rbo_ != 0;
+    }
 
     /// Estimated VRAM footprint in bytes (RGBA8/SRGB8 color + Depth24/Stencil8 renderbuffer).
     [[nodiscard]] std::size_t vram_bytes() const noexcept {

@@ -1,6 +1,7 @@
 #include "rhi/renderer.hpp"
 #include "rhi/gl_loader.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iostream>

@@ -46,7 +46,11 @@ Framebuffer& Framebuffer::operator=(Framebuffer&& other) noexcept {
 }
 
 bool Framebuffer::create(int width, int height) noexcept {
-    if (!gl::CreateFramebuffers || !gl::CreateTextures || !gl::CreateRenderbuffers) {
+    if (!gl::CreateFramebuffers || !gl::CreateTextures || !gl::CreateRenderbuffers ||
+        !gl::GenTextures || !gl::TextureView || !gl::TextureStorage2D ||
+        !gl::TextureParameteri || !gl::NamedRenderbufferStorage ||
+        !gl::NamedFramebufferTexture || !gl::NamedFramebufferRenderbuffer ||
+        !gl::CheckNamedFramebufferStatus) {
         return false;
     }
 
