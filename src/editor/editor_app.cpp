@@ -1,6 +1,7 @@
 #include "editor/editor_app.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
