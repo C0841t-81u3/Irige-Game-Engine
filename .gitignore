@@ -52,6 +52,7 @@ Cargo.lock
 *.dSYM/
 irige_engine
 
-# OS metadata
+# OS metadata & UI layout state
 .DS_Store
 Thumbs.db
+imgui.ini

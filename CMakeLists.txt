@@ -137,9 +137,39 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(glfw glm)
+# Dear ImGui (docking branch) - Editor UI & Docking
+FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        docking
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glfw glm imgui)
 
 find_package(OpenGL REQUIRED)
+
+add_library(imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+)
+
+target_include_directories(imgui SYSTEM PUBLIC
+    "${imgui_SOURCE_DIR}"
+    "${imgui_SOURCE_DIR}/backends"
+)
+
+target_link_libraries(imgui PUBLIC
+    glfw
+    OpenGL::GL
+)
+if(NOT WIN32)
+    target_link_libraries(imgui PUBLIC ${CMAKE_DL_LIBS})
+endif()
 
 # ---------------------------------------------------------------------------
 # Engine executable target
@@ -158,6 +188,7 @@ target_include_directories(irige_engine PRIVATE
 
 target_link_libraries(irige_engine PRIVATE
     irige_core
+    imgui
     glfw
     glm::glm
     OpenGL::GL
@@ -176,3 +207,4 @@ add_custom_command(TARGET irige_engine POST_BUILD
         "$<TARGET_FILE_DIR:irige_engine>/shaders"
     COMMENT "Copying GLSL shaders to build output directory"
 )
+
