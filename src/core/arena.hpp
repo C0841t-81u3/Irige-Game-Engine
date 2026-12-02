@@ -60,8 +60,9 @@ public:
             return nullptr;
         }
 
+        const std::uintptr_t curr_addr = reinterpret_cast<std::uintptr_t>(data_) + offset_;
         const std::size_t mask = alignment - 1;
-        const std::size_t rem = offset_ & mask;
+        const std::size_t rem = static_cast<std::size_t>(curr_addr & mask);
         const std::size_t pad = (rem == 0) ? 0 : (alignment - rem);
         if (pad > capacity_ - offset_) {
             assert(false && "LinearArena capacity exceeded during alignment");

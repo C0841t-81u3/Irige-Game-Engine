@@ -26,6 +26,7 @@ struct HighlandConfig {
     float world_size{360.0f};       // 360m x 360m alpine valley and terraced ridges
     float max_height{48.0f};        // Peak alpine elevation relief
     std::uint32_t seed{1337u};      // Default deterministic terrain seed
+    std::uint32_t octaves{4u};      // FBM octave count
 };
 
 /// Returns a terrain configuration tuned for the requested hardware quality tier.

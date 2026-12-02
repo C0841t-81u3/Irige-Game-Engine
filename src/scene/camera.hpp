@@ -18,6 +18,7 @@ public:
     float move_speed{28.0f};
     float sprint_multiplier{2.6f};
     float mouse_sensitivity{0.11f};
+    bool clamp_to_terrain{true};
 
     void rotate(float delta_x, float delta_y) noexcept {
         yaw_deg += delta_x * mouse_sensitivity;

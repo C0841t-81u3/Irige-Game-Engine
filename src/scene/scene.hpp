@@ -1,0 +1,129 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <glm/glm.hpp>
+
+#include "rhi/renderer.hpp"
+#include "scene/camera.hpp"
+
+namespace irige::scene {
+
+using NodeId = std::uint64_t;
+inline constexpr NodeId kInvalidNodeId = 0;
+inline constexpr std::size_t kMaxSceneNodes = 128;
+inline constexpr std::size_t kMaxNodeNameLen = 64;
+inline constexpr std::size_t kMaxScriptPathLen = 512;
+
+enum class NodeType : std::uint8_t {
+    Empty = 0,
+    Root,
+    Camera,
+    DirectionalLight,
+    Terrain,
+};
+
+[[nodiscard]] const char* node_type_label(NodeType type) noexcept;
+
+struct Transform {
+    glm::vec3 position{0.0f, 0.0f, 0.0f};
+    glm::vec3 rotation_deg{0.0f, 0.0f, 0.0f};
+    glm::vec3 scale{1.0f, 1.0f, 1.0f};
+
+    [[nodiscard]] glm::mat4 matrix() const noexcept;
+};
+
+struct SceneNode {
+    NodeId id{kInvalidNodeId};
+    NodeId parent_id{kInvalidNodeId};
+    NodeType type{NodeType::Empty};
+    bool active{true};
+    char name[kMaxNodeNameLen]{};
+    Transform transform{};
+    char script_path[kMaxScriptPathLen]{};
+    bool script_enabled{true};
+};
+
+struct SunSettings {
+    float azimuth_rad{0.55f};
+    float elevation_deg{24.0f};
+    float intensity{3.2f};
+    glm::vec3 color{1.0f, 0.766f, 0.547f};
+    float fog_density{0.0042f};
+
+    [[nodiscard]] glm::vec3 direction() const noexcept;
+    [[nodiscard]] glm::vec3 hdr_radiance() const noexcept { return color * intensity; }
+};
+
+struct TerrainSettings {
+    rhi::QualityPreset quality{rhi::QualityPreset::Medium};
+    float world_size{360.0f};
+    float max_height{48.0f};
+    std::uint32_t seed{1337u};
+    std::uint32_t octaves{4u};
+};
+
+/// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
+struct SceneSnapshot {
+    std::array<Transform, kMaxSceneNodes> transforms{};
+    std::size_t count{0};
+    SunSettings sun{};
+    float camera_fov{55.0f};
+};
+
+/// Flat contiguous scene node store with parent-child links and zero per-frame heap allocations.
+class Scene {
+public:
+    Scene() noexcept { reset_default(); }
+
+    void reset_default(rhi::QualityPreset initial_quality = rhi::QualityPreset::Medium) noexcept;
+
+    NodeId add_node(std::string_view name, NodeType type = NodeType::Empty, NodeId parent_id = kInvalidNodeId) noexcept;
+    bool remove_node(NodeId id) noexcept;
+
+    [[nodiscard]] SceneNode* find_node(NodeId id) noexcept;
+    [[nodiscard]] const SceneNode* find_node(NodeId id) const noexcept;
+    [[nodiscard]] SceneNode* find_node_by_name(std::string_view name) noexcept;
+    [[nodiscard]] const SceneNode* find_node_by_name(std::string_view name) const noexcept;
+
+    [[nodiscard]] std::span<SceneNode> nodes() noexcept { return {nodes_.data(), count_}; }
+    [[nodiscard]] std::span<const SceneNode> nodes() const noexcept { return {nodes_.data(), count_}; }
+    [[nodiscard]] std::size_t node_count() const noexcept { return count_; }
+
+    [[nodiscard]] NodeId root_id() const noexcept { return root_id_; }
+    [[nodiscard]] NodeId camera_node_id() const noexcept { return camera_node_id_; }
+    [[nodiscard]] NodeId sun_node_id() const noexcept { return sun_node_id_; }
+    [[nodiscard]] NodeId terrain_node_id() const noexcept { return terrain_node_id_; }
+
+    [[nodiscard]] SunSettings& sun() noexcept { return sun_; }
+    [[nodiscard]] const SunSettings& sun() const noexcept { return sun_; }
+    [[nodiscard]] TerrainSettings& terrain() noexcept { return terrain_; }
+    [[nodiscard]] const TerrainSettings& terrain() const noexcept { return terrain_; }
+
+    void sync_from_camera(const Camera& cam) noexcept;
+    void sync_to_camera(Camera& cam) const noexcept;
+
+    [[nodiscard]] SceneSnapshot capture_snapshot(const Camera& cam) const noexcept;
+    void restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept;
+
+    static void set_node_name(SceneNode& node, std::string_view name) noexcept;
+    static void set_node_script(SceneNode& node, std::string_view path) noexcept;
+
+private:
+    std::array<SceneNode, kMaxSceneNodes> nodes_{};
+    std::size_t count_{0};
+    NodeId next_id_{1};
+
+    NodeId root_id_{kInvalidNodeId};
+    NodeId camera_node_id_{kInvalidNodeId};
+    NodeId sun_node_id_{kInvalidNodeId};
+    NodeId terrain_node_id_{kInvalidNodeId};
+
+    SunSettings sun_{};
+    TerrainSettings terrain_{};
+};
+
+}  // namespace irige::scene

@@ -179,6 +179,7 @@ add_executable(irige_engine
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/renderer.cpp
+    src/scene/scene.cpp
     src/world/terrain.cpp
 )
 

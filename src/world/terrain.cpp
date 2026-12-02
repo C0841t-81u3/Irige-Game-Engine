@@ -32,7 +32,7 @@ float sample_highland_height(float x, float z, const HighlandConfig& cfg) noexce
         cfg.world_size,
         cfg.max_height,
         cfg.seed,
-        4u,
+        cfg.octaves,
     };
     return irige_terrain_sample_height(x, z, &params);
 }
