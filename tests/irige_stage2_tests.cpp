@@ -16,6 +16,7 @@
 #include <glm/glm.hpp>
 #include <imgui.h>
 
+#include "assets/gltf_importer.hpp"
 #include "core/arena.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
@@ -26,7 +27,9 @@
 #include "rhi/gl_loader.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
+#include "rhi/mesh_pass.hpp"
 #include "rhi/renderer.hpp"
+#include "rhi/shadow_pass.hpp"
 #include "scene/camera.hpp"
 #include "scene/scene.hpp"
 #include "scripting/native_script_host.hpp"
@@ -244,12 +247,13 @@ int test_scene_hierarchy_and_terrain_clamping() {
     irige::scene::Camera cam;
     scene.sync_to_camera(cam);
 
-    IRIGE_CHECK(scene.node_count() == 5);
+    IRIGE_CHECK(scene.node_count() == 6);
     IRIGE_CHECK(scene.find_node_by_name("Root") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("MainCamera") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SunLight") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("Terrain") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("EntitySwarm") != nullptr);
+    IRIGE_CHECK(scene.find_node_by_name("SamplePillar") != nullptr);
 
     // Core nodes cannot be removed, and second Root cannot be created
     IRIGE_CHECK(!scene.remove_node(scene.root_id()));
@@ -258,7 +262,7 @@ int test_scene_hierarchy_and_terrain_clamping() {
     IRIGE_CHECK(!scene.remove_node(scene.terrain_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.swarm_node_id()));
     IRIGE_CHECK(scene.add_node("SecondRoot", irige::scene::NodeType::Root) == irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 5);
+    IRIGE_CHECK(scene.node_count() == 6);
 
     // Dangling parent_id falls back cleanly to Root
     const auto orphan = scene.add_node("FallbackChild", irige::scene::NodeType::Empty, 999999ull);
@@ -271,10 +275,10 @@ int test_scene_hierarchy_and_terrain_clamping() {
     const auto child = scene.add_node("PropChild", irige::scene::NodeType::Empty, parent);
     IRIGE_CHECK(parent != irige::scene::kInvalidNodeId);
     IRIGE_CHECK(child != irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 7);
+    IRIGE_CHECK(scene.node_count() == 8);
 
     IRIGE_CHECK(scene.remove_node(parent));
-    IRIGE_CHECK(scene.node_count() == 5);
+    IRIGE_CHECK(scene.node_count() == 6);
     IRIGE_CHECK(scene.find_node(parent) == nullptr);
     IRIGE_CHECK(scene.find_node(child) == nullptr);
 
@@ -313,6 +317,12 @@ int test_scene_hierarchy_and_terrain_clamping() {
     cam.position.y += 25.0f;
     cam.fov_deg = 78.0f;
     scene.sun().azimuth_rad = 2.4f;
+    scene.sun().cast_shadows = false;
+    scene.sun().shadow_resolution = 1024u;
+    scene.sun().shadow_radius = 250.0f;
+    scene.sun().shadow_bias = 0.009f;
+    scene.find_node(scene.sample_pillar_node_id())->albedo_tint = glm::vec3{0.2f, 0.3f, 0.4f};
+    scene.find_node(scene.sample_pillar_node_id())->cast_shadows = false;
     scene.swarm().entity_count = 1234u;
     scene.swarm().frustum_culling = false;
     scene.swarm().sim_speed = 2.5f;
@@ -321,6 +331,12 @@ int test_scene_hierarchy_and_terrain_clamping() {
     IRIGE_CHECK(std::abs(cam.position.y - 38.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(cam.fov_deg - 55.0f) < 1e-4f);
     IRIGE_CHECK(std::abs(scene.sun().azimuth_rad - 0.55f) < 1e-4f);
+    IRIGE_CHECK(scene.sun().cast_shadows);
+    IRIGE_CHECK(scene.sun().shadow_resolution == 2048u);
+    IRIGE_CHECK(std::abs(scene.sun().shadow_radius - 120.0f) < 1e-4f);
+    IRIGE_CHECK(std::abs(scene.sun().shadow_bias - 0.0015f) < 1e-6f);
+    IRIGE_CHECK(scene.find_node(scene.sample_pillar_node_id())->cast_shadows);
+    IRIGE_CHECK(std::abs(scene.find_node(scene.sample_pillar_node_id())->albedo_tint.x - 1.0f) < 1e-5f);
     IRIGE_CHECK(scene.swarm().entity_count == 10000u);
     IRIGE_CHECK(scene.swarm().frustum_culling);
     IRIGE_CHECK(std::abs(scene.swarm().sim_speed - 1.0f) < 1e-6f);
@@ -750,6 +766,110 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     const glm::ivec3 inst_center_px = pixel_at(128, 128);
     IRIGE_CHECK(inst_center_px != inst_sky_px);
 
+    // Stage 4: glTF / .glb PBR importer (valid asset + missing/corrupt error handling)
+    irige::assets::GpuMeshModel sample_model;
+    std::string import_err;
+    IRIGE_CHECK(irige::assets::GltfImporter::load(
+        project_root / "assets" / "models" / "sample_pillar.glb", sample_model, import_err));
+    IRIGE_CHECK(sample_model.is_valid());
+    IRIGE_CHECK(sample_model.primitives.size() == 1u);
+    IRIGE_CHECK(sample_model.total_triangles == 32u);
+    IRIGE_CHECK(sample_model.textures.size() == 3u);
+    IRIGE_CHECK(sample_model.aabb_max.y > 3.0f);
+
+    irige::assets::GpuMeshModel bad_model;
+    IRIGE_CHECK(!irige::assets::GltfImporter::load(
+        project_root / "assets" / "models" / "missing_nonexistent.glb", bad_model, import_err));
+    IRIGE_CHECK(!import_err.empty());
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path corrupt_glb = fs::temp_directory_path(ec) / "irige_corrupt_test.glb";
+    {
+        std::ofstream ofs(corrupt_glb, std::ios::binary);
+        ofs << "not_a_valid_glb_header_0000";
+    }
+    IRIGE_CHECK(!irige::assets::GltfImporter::load(corrupt_glb, bad_model, import_err));
+    fs::remove(corrupt_glb, ec);
+
+    // Stage 4: ShadowPass + MeshPass real-time PCF directional shadow verification
+    irige::rhi::ShadowPass shadow_pass;
+    const irige::rhi::ShadowShaderPaths shadow_paths{
+        (project_root / "shaders" / "shadow_terrain.vert").string(),
+        (project_root / "shaders" / "shadow_terrain.frag").string(),
+        (project_root / "shaders" / "shadow_instanced.vert").string(),
+        (project_root / "shaders" / "shadow_instanced.frag").string(),
+        (project_root / "shaders" / "shadow_mesh.vert").string(),
+        (project_root / "shaders" / "shadow_mesh.frag").string(),
+    };
+    IRIGE_CHECK(shadow_pass.init(shadow_paths, 2048));
+    IRIGE_CHECK(shadow_pass.is_valid());
+    IRIGE_CHECK(shadow_pass.resolution() == 2048);
+    IRIGE_CHECK(shadow_pass.resize(1024) && shadow_pass.resolution() == 1024);
+    IRIGE_CHECK(shadow_pass.resize(4096) && shadow_pass.resolution() == 4096);
+    IRIGE_CHECK(shadow_pass.resize(2048) && shadow_pass.resolution() == 2048);
+
+    irige::rhi::MeshPass mesh_pass;
+    IRIGE_CHECK(mesh_pass.init(
+        (project_root / "shaders" / "pbr_mesh.vert").string(),
+        (project_root / "shaders" / "pbr_mesh.frag").string()));
+    IRIGE_CHECK(mesh_pass.is_valid());
+
+    // Upload a flat ground receiver (y = 0) and place sample_pillar.glb at origin casting shadow toward -Z
+    const std::array<irige::rhi::MeshVertex, 4> flat_verts{{
+        {{-24.0f, 0.0f,  24.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+        {{ 24.0f, 0.0f,  24.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+        {{ 24.0f, 0.0f, -24.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+        {{-24.0f, 0.0f, -24.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+    }};
+    const std::array<std::uint32_t, 6> flat_indices{{0u, 1u, 2u, 0u, 2u, 3u}};
+    renderer->upload_terrain(irige::rhi::MeshDataView{flat_verts, flat_indices});
+
+    const glm::mat4 pillar_model = glm::scale(glm::mat4{1.0f}, glm::vec3{3.0f, 4.0f, 3.0f});
+    const glm::vec3 test_sun_dir = glm::normalize(glm::vec3{0.0f, 1.0f, 1.0f});
+    const glm::mat4 test_lvp = shadow_pass.compute_light_view_proj(test_sun_dir, glm::vec3{0.0f}, 24.0f);
+
+    shadow_pass.begin(test_lvp);
+    shadow_pass.draw_terrain(*renderer, glm::mat4{1.0f});
+    IRIGE_CHECK(shadow_pass.draw_model(sample_model, pillar_model) == 1u);
+    shadow_pass.end();
+
+    irige::scene::Camera shadow_cam;
+    shadow_cam.position = glm::vec3{0.0f, 10.0f, -5.0f};
+    shadow_cam.yaw_deg = -90.0f;
+    shadow_cam.pitch_deg = -85.0f;  // Look straight down at ground behind pillar (-Z)
+
+    irige::rhi::FrameUniforms sframe{};
+    sframe.view_proj = shadow_cam.projection_matrix(1.0f) * shadow_cam.view_matrix();
+    sframe.model = glm::mat4{1.0f};
+    sframe.light_view_proj = test_lvp;
+    sframe.camera_pos = shadow_cam.position;
+    sframe.sun_dir = test_sun_dir;
+    sframe.sun_color = glm::vec3{3.2f, 2.5f, 1.8f};
+    sframe.fog_density = 0.0f;
+    sframe.shadow_map_texture = shadow_pass.depth_texture();
+    sframe.shadow_bias = 0.0015f;
+
+    auto render_shadow_probe = [&](float shadow_on) -> glm::ivec3 {
+        sframe.shadow_enabled = shadow_on;
+        fbo.bind();
+        renderer->resize(256, 256);
+        renderer->begin_frame();
+        renderer->draw_terrain(sframe);
+        mesh_pass.draw_model(sframe, sample_model, pillar_model, glm::vec3{1.0f}, 1.0f, 1.0f);
+        irige::rhi::gl::ReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        fbo.unbind();
+        return glm::ivec3{pixels[0], pixels[1], pixels[2]};
+    };
+
+    const glm::ivec3 shadowed_ground = render_shadow_probe(1.0f);
+    const glm::ivec3 unshadowed_ground = render_shadow_probe(0.0f);
+    IRIGE_CHECK(unshadowed_ground.r > shadowed_ground.r + 15);
+    IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+    sample_model.destroy();
+    mesh_pass.shutdown();
+    shadow_pass.shutdown();
     inst_pass.shutdown();
     mesh_lib.destroy();
     fbo.destroy();
@@ -761,9 +881,16 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     irige::core::FrameTimer timer(1.0 / 60.0);
     irige::editor::EditorApp editor;
     IRIGE_CHECK(editor.init(window, renderer.get(), irige::rhi::QualityPreset::Low, exe_dir, project_root, false));
-    IRIGE_CHECK(editor.scene().node_count() == 5);
+    IRIGE_CHECK(editor.scene().node_count() == 6);
     IRIGE_CHECK(editor.console().count() >= 3);
     IRIGE_CHECK(irige_ecs_count(editor.ecs_world()) == 10000u);
+    IRIGE_CHECK(editor.shadow_pass().is_valid());
+    IRIGE_CHECK(editor.shadow_pass().resolution() == 2048);
+
+    const auto* pillar_node = editor.scene().find_node(editor.scene().sample_pillar_node_id());
+    IRIGE_CHECK(pillar_node != nullptr);
+    const auto* pillar_gpu = editor.cached_model(pillar_node->model_cache_idx);
+    IRIGE_CHECK(pillar_gpu != nullptr && pillar_gpu->total_triangles == 32u);
 
     // Warm up dockspace + ImGui buffers across initial frames
     for (int i = 0; i < 4; ++i) {
@@ -773,7 +900,8 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(editor.viewport_framebuffer().is_valid());
     IRIGE_CHECK(editor.viewport_framebuffer().width() > 100);
     IRIGE_CHECK(editor.viewport_framebuffer().height() > 100);
-    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    // 3 shadow draws (terrain + instanced + pillar) + 3 color draws = 6 draws total
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);
     IRIGE_CHECK(editor.last_total_entities() == 10000u);
     IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 10000u);
 
@@ -781,26 +909,31 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.scene().swarm().frustum_culling = false;
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_visible_entities() == 10000u);
-    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);
     editor.scene().swarm().frustum_culling = true;
     editor.tick_and_render(arena, timer);
 
     // Verify zero per-frame C++ / ImGui heap allocations during steady-state 10,000-entity Stopped frames
-    // with EntitySwarm selected in the Inspector
-    editor.select_node(editor.scene().swarm_node_id());
-    editor.tick_and_render(arena, timer);
-
-    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
-    g_imgui_allocs.store(0, std::memory_order_relaxed);
-    g_track_allocs.store(true, std::memory_order_relaxed);
-    for (int i = 0; i < 6; ++i) {
+    // across EntitySwarm, SunLight Shadow Settings, and MeshInstance Inspectors
+    for (const auto node_to_inspect : {
+             editor.scene().swarm_node_id(),
+             editor.scene().sun_node_id(),
+             editor.scene().sample_pillar_node_id()}) {
+        editor.select_node(node_to_inspect);
         editor.tick_and_render(arena, timer);
+
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_imgui_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int i = 0; i < 6; ++i) {
+            editor.tick_and_render(arena, timer);
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        const std::size_t stopped_cpp_allocs = g_cpp_new_allocs.load(std::memory_order_relaxed);
+        const std::size_t stopped_imgui_allocs = g_imgui_allocs.load(std::memory_order_relaxed);
+        IRIGE_CHECK(stopped_cpp_allocs == 0);
+        IRIGE_CHECK(stopped_imgui_allocs == 0);
     }
-    g_track_allocs.store(false, std::memory_order_relaxed);
-    const std::size_t stopped_cpp_allocs = g_cpp_new_allocs.load(std::memory_order_relaxed);
-    const std::size_t stopped_imgui_allocs = g_imgui_allocs.load(std::memory_order_relaxed);
-    IRIGE_CHECK(stopped_cpp_allocs == 0);
-    IRIGE_CHECK(stopped_imgui_allocs == 0);
 
     // Verify 0 entities and max capacity (16,384) edge cases cleanly
     editor.scene().swarm().entity_count = 0u;
@@ -808,7 +941,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == 0u);
     IRIGE_CHECK(editor.last_visible_entities() == 0u);
-    IRIGE_CHECK(editor.last_draw_calls() == 1u);
+    IRIGE_CHECK(editor.last_draw_calls() == 4u);  // terrain + pillar in shadow & color
 
     editor.scene().swarm().entity_count = IRIGE_ECS_MAX_ENTITIES;
     editor.scene().swarm().frustum_culling = false;
@@ -816,7 +949,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == IRIGE_ECS_MAX_ENTITIES);
     IRIGE_CHECK(editor.last_visible_entities() == IRIGE_ECS_MAX_ENTITIES);
-    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);
 
     editor.scene().swarm().entity_count = 10000u;
     editor.scene().swarm().frustum_culling = true;
@@ -824,14 +957,14 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == 10000u);
 
-    // Disabling EntitySwarm Active drops indirect draw call while keeping terrain intact
+    // Disabling EntitySwarm Active drops indirect draw calls while keeping terrain + pillar intact
     editor.scene().find_node(editor.scene().swarm_node_id())->active = false;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 1u);
+    IRIGE_CHECK(editor.last_draw_calls() == 4u);
     IRIGE_CHECK(editor.last_visible_entities() == 0u);
     editor.scene().find_node(editor.scene().swarm_node_id())->active = true;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 2u);
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);
 
     // Verify input isolation: when WantTextInput is active, camera stays locked
     const glm::vec3 cam_before_input = editor.camera().position;
@@ -844,21 +977,29 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(glm::length(editor.camera().position - cam_before_input) < 1e-6f);
 
     // Verify SunLight Active flag visually affects rendered FBO pixels
-    auto read_fbo_center_terrain = [&]() -> glm::ivec3 {
+    auto read_fbo_rgb_sum = [&]() -> std::uint64_t {
         const auto& vp_fbo = editor.viewport_framebuffer();
-        const int rx = vp_fbo.width() / 2;
-        const int ry = vp_fbo.height() / 6;
-        unsigned char px[4]{};
+        const int w = vp_fbo.width();
+        const int h = vp_fbo.height();
+        std::vector<unsigned char> buf(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
         vp_fbo.bind();
-        irige::rhi::gl::ReadPixels(rx, ry, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        irige::rhi::gl::ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
         vp_fbo.unbind();
-        return glm::ivec3{px[0], px[1], px[2]};
+        std::uint64_t sum = 0;
+        for (int y = h / 8; y < h / 2; y += 8) {
+            for (int x = w / 8; x < (w * 7) / 8; x += 8) {
+                const std::size_t o = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                                       static_cast<std::size_t>(x)) * 4u;
+                sum += static_cast<std::uint64_t>(buf[o]) + buf[o + 1u] + buf[o + 2u];
+            }
+        }
+        return sum;
     };
-    const glm::ivec3 lit_terrain_px = read_fbo_center_terrain();
+    const std::uint64_t lit_sum = read_fbo_rgb_sum();
     editor.scene().find_node(editor.scene().sun_node_id())->active = false;
     editor.tick_and_render(arena, timer);
-    const glm::ivec3 unlit_terrain_px = read_fbo_center_terrain();
-    IRIGE_CHECK(lit_terrain_px != unlit_terrain_px);
+    const std::uint64_t unlit_sum = read_fbo_rgb_sum();
+    IRIGE_CHECK(lit_sum > unlit_sum + 1000u);
     editor.scene().find_node(editor.scene().sun_node_id())->active = true;
     editor.tick_and_render(arena, timer);
 
@@ -968,6 +1109,6 @@ int main(int argc, char** argv) {
     if (test_ecs_10k_cull_and_pack() != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 3 TESTS PASSED\n";
+    std::cout << "ALL STAGE 4 TESTS PASSED\n";
     return 0;
 }
