@@ -40,10 +40,14 @@ struct MeshDataView {
 struct FrameUniforms {
     glm::mat4 view_proj{1.0f};
     glm::mat4 model{1.0f};
+    glm::mat4 light_view_proj{1.0f};
     glm::vec3 camera_pos{0.0f};
     glm::vec3 sun_dir{glm::normalize(glm::vec3{0.55f, 0.38f, -0.45f})};
     glm::vec3 sun_color{3.2f, 2.45f, 1.75f};  // Golden-hour alpine sunlight (HDR radiance)
     float fog_density{0.0042f};
+    std::uint32_t shadow_map_texture{0};
+    float shadow_enabled{0.0f};
+    float shadow_bias{0.0015f};
 };
 
 using ProcAddressFn = void (*(*)(const char* name))();
@@ -79,6 +83,7 @@ public:
 
     virtual void begin_frame() noexcept = 0;
     virtual void draw_terrain(const FrameUniforms& frame) noexcept = 0;
+    virtual void draw_terrain_geometry() noexcept = 0;
     virtual void begin_backbuffer_pass(int width, int height) noexcept = 0;
 
     [[nodiscard]] virtual std::uint32_t triangle_count() const noexcept = 0;
@@ -102,6 +107,7 @@ public:
 
     void begin_frame() noexcept override;
     void draw_terrain(const FrameUniforms& frame) noexcept override;
+    void draw_terrain_geometry() noexcept override;
     void begin_backbuffer_pass(int width, int height) noexcept override;
 
     [[nodiscard]] std::uint32_t triangle_count() const noexcept override { return index_count_ / 3u; }
@@ -123,10 +129,14 @@ private:
     int u_view_proj_{-1};
     int u_model_{-1};
     int u_normal_matrix_{-1};
+    int u_light_view_proj_{-1};
+    int u_shadow_map_{-1};
     int u_camera_pos_{-1};
     int u_sun_dir_{-1};
     int u_sun_color_{-1};
     int u_fog_density_{-1};
+    int u_shadow_enabled_{-1};
+    int u_shadow_bias_{-1};
 };
 
 /// Instantiates a renderer implementation for the requested graphics API.

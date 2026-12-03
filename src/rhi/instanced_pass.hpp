@@ -42,6 +42,17 @@ public:
     /// Releases GPU program, SSBO, and indirect command buffer.
     void shutdown() noexcept;
 
+    /// Uploads only the visible packed instances and active indirect commands, returning active command count.
+    std::size_t upload_batch(
+        const MeshLibrary& meshes,
+        std::span<const IrigeInstanceData> visible_instances,
+        std::span<const IrigeDrawBucket> buckets,
+        std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept;
+
+    /// Issues 1 `glMultiDrawElementsIndirect` call using the currently uploaded SSBO + indirect buffer
+    /// and an already-bound shader program (used by both color and shadow depth passes).
+    void dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept;
+
     /// Uploads only the visible packed instances and issues 1 `glMultiDrawElementsIndirect` call.
     /// Returns the number of draw calls submitted (0 if no visible instances, 1 otherwise).
     std::uint32_t render(
@@ -63,10 +74,14 @@ private:
     std::size_t vram_bytes_{0};
 
     int u_view_proj_{-1};
+    int u_light_view_proj_{-1};
+    int u_shadow_map_{-1};
     int u_camera_pos_{-1};
     int u_sun_dir_{-1};
     int u_sun_color_{-1};
     int u_fog_density_{-1};
+    int u_shadow_enabled_{-1};
+    int u_shadow_bias_{-1};
 };
 
 }  // namespace irige::rhi

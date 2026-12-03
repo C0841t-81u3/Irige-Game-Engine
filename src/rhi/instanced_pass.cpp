@@ -27,11 +27,15 @@ bool InstancedPass::init(const std::string& vert_shader_path, const std::string&
         return false;
     }
 
-    u_view_proj_   = gl::GetUniformLocation(program_, "uViewProj");
-    u_camera_pos_  = gl::GetUniformLocation(program_, "uCameraPos");
-    u_sun_dir_     = gl::GetUniformLocation(program_, "uSunDir");
-    u_sun_color_   = gl::GetUniformLocation(program_, "uSunColor");
-    u_fog_density_ = gl::GetUniformLocation(program_, "uFogDensity");
+    u_view_proj_       = gl::GetUniformLocation(program_, "uViewProj");
+    u_light_view_proj_ = gl::GetUniformLocation(program_, "uLightViewProj");
+    u_shadow_map_      = gl::GetUniformLocation(program_, "uShadowMap");
+    u_camera_pos_      = gl::GetUniformLocation(program_, "uCameraPos");
+    u_sun_dir_         = gl::GetUniformLocation(program_, "uSunDir");
+    u_sun_color_       = gl::GetUniformLocation(program_, "uSunColor");
+    u_fog_density_     = gl::GetUniformLocation(program_, "uFogDensity");
+    u_shadow_enabled_  = gl::GetUniformLocation(program_, "uShadowEnabled");
+    u_shadow_bias_     = gl::GetUniformLocation(program_, "uShadowBias");
 
     const std::size_t ssbo_bytes = kMaxInstances * sizeof(IrigeInstanceData);
     const std::size_t indirect_bytes = kMeshBuckets * sizeof(DrawElementsIndirectCommand);
@@ -62,13 +66,13 @@ void InstancedPass::shutdown() noexcept {
     vram_bytes_ = 0;
 }
 
-std::uint32_t InstancedPass::render(
-    const FrameUniforms& frame,
+std::size_t InstancedPass::upload_batch(
     const MeshLibrary& meshes,
     std::span<const IrigeInstanceData> visible_instances,
     std::span<const IrigeDrawBucket> buckets,
     std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
-    if (!is_valid() || !meshes.is_valid() || visible_instances.empty() || cmd_scratch.size() < kMeshBuckets) {
+    if (ssbo_ == 0 || indirect_buf_ == 0 || !meshes.is_valid() ||
+        visible_instances.empty() || cmd_scratch.size() < kMeshBuckets) {
         return 0;
     }
 
@@ -95,7 +99,6 @@ std::uint32_t InstancedPass::render(
         return 0;
     }
 
-    // Upload only the visible instance slice and active indirect commands
     gl::NamedBufferSubData(
         ssbo_,
         0,
@@ -107,13 +110,13 @@ std::uint32_t InstancedPass::render(
         static_cast<GLsizeiptr>(active_cmds * sizeof(DrawElementsIndirectCommand)),
         cmd_scratch.data());
 
-    gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
-    gl::ProgramUniform3fv(program_, u_camera_pos_, 1, glm::value_ptr(frame.camera_pos));
-    gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
-    gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
-    gl::ProgramUniform1f(program_, u_fog_density_, frame.fog_density);
+    return active_cmds;
+}
 
-    gl::UseProgram(program_);
+void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept {
+    if (active_cmds == 0 || !meshes.is_valid() || ssbo_ == 0 || indirect_buf_ == 0) {
+        return;
+    }
     gl::BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo_);
     gl::BindVertexArray(meshes.vao());
     gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_);
@@ -128,6 +131,46 @@ std::uint32_t InstancedPass::render(
     gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     gl::BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
     gl::BindVertexArray(0);
+}
+
+std::uint32_t InstancedPass::render(
+    const FrameUniforms& frame,
+    const MeshLibrary& meshes,
+    std::span<const IrigeInstanceData> visible_instances,
+    std::span<const IrigeDrawBucket> buckets,
+    std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
+    if (!is_valid()) {
+        return 0;
+    }
+    const std::size_t active_cmds = upload_batch(meshes, visible_instances, buckets, cmd_scratch);
+    if (active_cmds == 0) {
+        return 0;
+    }
+
+    gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
+    if (u_light_view_proj_ >= 0) {
+        gl::ProgramUniformMatrix4fv(program_, u_light_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.light_view_proj));
+    }
+    if (u_shadow_map_ >= 0 && gl::ProgramUniform1i) {
+        gl::ProgramUniform1i(program_, u_shadow_map_, 3);
+    }
+    if (frame.shadow_map_texture != 0 && gl::BindTextureUnit) {
+        gl::BindTextureUnit(3, frame.shadow_map_texture);
+    }
+    if (u_shadow_enabled_ >= 0) {
+        const float enabled = (frame.shadow_map_texture != 0 && frame.shadow_enabled > 0.5f) ? 1.0f : 0.0f;
+        gl::ProgramUniform1f(program_, u_shadow_enabled_, enabled);
+    }
+    if (u_shadow_bias_ >= 0) {
+        gl::ProgramUniform1f(program_, u_shadow_bias_, frame.shadow_bias);
+    }
+    gl::ProgramUniform3fv(program_, u_camera_pos_, 1, glm::value_ptr(frame.camera_pos));
+    gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
+    gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
+    gl::ProgramUniform1f(program_, u_fog_density_, frame.fog_density);
+
+    gl::UseProgram(program_);
+    dispatch_indirect(meshes, active_cmds);
     gl::UseProgram(0);
     return 1u;
 }
