@@ -61,6 +61,16 @@ Irige combines three layers where each language plays to its strengths:
   - `EntitySwarm` node Inspector provides `Entity Count` slider (`0..16,384`), quick presets (`1K`, `5K`, `10K`), `Respawn`, `Frustum Culling` toggle, and `Simulation Speed` (`0.0x..3.0x`), with lossless `Play -> Stop` snapshot restoration.
   - Top toolbar telemetry pill displays live `FPS | ms | Draws | Visible / Total Entities | Arena B`.
 
+### Stage 4 Directional PCF Shadows & glTF 2.0 PBR Importer
+- **Directional Shadow Mapping (`src/rhi/shadow_pass.*`, `shaders/shadow_*.vert/.frag`)**:
+  - OpenGL 4.5 DSA depth-only FBO (`1024`, `2048`, or `4096` resolution) with `GL_DEPTH_COMPONENT24`, hardware depth comparison (`GL_COMPARE_REF_TO_TEXTURE`, `GL_LEQUAL`), `GL_CLAMP_TO_BORDER` (`1.0`), and a texel-snapped orthographic light-space matrix aligned to `SunLight` to eliminate shadow edge shimmering.
+  - Renders shadows from terrain, all 10,000+ instanced ECS entities (in 1 `glMultiDrawElementsIndirect` call), and imported glTF static meshes.
+  - Upgraded `pbr_terrain.frag`, `pbr_instanced.frag`, and `pbr_mesh.frag` with 3x3 PCF soft filtering on `sampler2DShadow` and slope-scaled normal bias while keeping hemisphere ambient lighting and zero per-frame heap allocations.
+- **glTF 2.0 / `.glb` Importer & PBR Texture Pipeline (`src/assets/gltf_importer.*`, `src/rhi/texture.*`, `src/rhi/mesh_pass.*`, `shaders/pbr_mesh.*`)**:
+  - Fetches `jkuhlmann/cgltf` and `nothings/stb` (`stb_image.h`) into an isolated `SYSTEM`-include C11 target (`irige_asset_deps`) so engine code stays `-Werror` clean.
+  - Parses `.glb` and `.gltf` scenes, bakes world node transforms, decodes embedded/external albedo (sRGB), tangent-space normal, and metallic-roughness RGBA8 mipmapped `Texture2D` assets via OpenGL 4.5 DSA, computes fallback area-weighted normals & Gram-Schmidt tangents, and uploads immutable GPU buffers.
+  - Includes a built-in procedurally authored sample model (`assets/models/sample_pillar.glb`) instantiated on startup as `SamplePillar`, plus `+ Add Node -> MeshInstance (glTF)`, Asset Browser `.glb`/`.gltf` double-click/spawn, Material tint/scalar/shadow controls, and `SunLight` Shadow Settings.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -68,7 +78,7 @@ Irige combines three layers where each language plays to its strengths:
 - **Rust toolchain** (`cargo` & `rustc` via [rustup](https://rustup.rs))
 - **C++20 / C11 compiler**: GCC 12+, Clang 15+, MSVC 2022+, or MinGW-w64
 
-CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, and Dear ImGui (`docking`).
+CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, Dear ImGui (`docking`), `cgltf`, and `stb`.
 
 > **Linux note:** Ensure X11/Wayland and OpenGL development headers are installed:
 > ```bash
@@ -123,8 +133,8 @@ Optional flags:
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 3.5:** Cascaded shadow maps, frustum-clustered lighting, and glTF 2.0 scene import.
-- **Stage 4:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 5:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
+- **Stage 6:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
