@@ -3,11 +3,15 @@
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec4 vColorRoughness;
+in vec4 vLightSpacePos;
 
+uniform sampler2DShadow uShadowMap;
 uniform vec3 uCameraPos;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform float uFogDensity;
+uniform float uShadowEnabled;
+uniform float uShadowBias;
 
 out vec4 FragColor;
 
@@ -38,6 +42,30 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
 
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 L) {
+    if (uShadowEnabled < 0.5) {
+        return 1.0;
+    }
+    vec3 projCoords = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
+    projCoords = projCoords * 0.5 + 0.5;
+    if (projCoords.z > 1.0 || projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) {
+        return 1.0;
+    }
+
+    float NdotL = max(dot(N, L), 0.0);
+    float bias = max(uShadowBias * (1.0 - NdotL) * 2.5, uShadowBias * 0.35);
+    vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
+
+    float shadow = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec3 sampleCoord = vec3(projCoords.xy + vec2(x, y) * texelSize, projCoords.z - bias);
+            shadow += texture(uShadowMap, sampleCoord);
+        }
+    }
+    return shadow / 9.0;
 }
 
 // ACES filmic tone mapping
@@ -73,8 +101,9 @@ void main() {
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
     float NdotL = max(dot(N, L), 0.0);
+    float shadowFactor = computeShadowFactor(vLightSpacePos, N, L);
 
-    vec3 directLo = (kD * albedo / PI + specular) * uSunColor * NdotL;
+    vec3 directLo = (kD * albedo / PI + specular) * uSunColor * NdotL * shadowFactor;
 
     // Hemisphere ambient matching terrain world lighting
     vec3 skyAmbient    = vec3(0.20, 0.30, 0.44);
