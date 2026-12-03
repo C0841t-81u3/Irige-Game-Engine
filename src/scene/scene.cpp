@@ -30,6 +30,7 @@ const char* node_type_label(NodeType type) noexcept {
         case NodeType::DirectionalLight: return "SunLight";
         case NodeType::Terrain:          return "Terrain";
         case NodeType::EntitySwarm:      return "EntitySwarm";
+        case NodeType::MeshInstance:     return "MeshInstance";
     }
     return "Node3D";
 }
@@ -62,6 +63,10 @@ void Scene::set_node_script(SceneNode& node, std::string_view path) noexcept {
     copy_cstr(node.script_path, kMaxScriptPathLen, path);
 }
 
+void Scene::set_node_asset(SceneNode& node, std::string_view path) noexcept {
+    copy_cstr(node.asset_path, kMaxScriptPathLen, path);
+}
+
 void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     count_ = 0;
     next_id_ = 1;
@@ -87,6 +92,12 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
 
     terrain_node_id_ = add_node("Terrain", NodeType::Terrain, root_id_);
     swarm_node_id_ = add_node("EntitySwarm", NodeType::EntitySwarm, root_id_);
+    sample_pillar_node_id_ = add_node("SamplePillar", NodeType::MeshInstance, root_id_);
+    if (SceneNode* pillar = find_node(sample_pillar_node_id_)) {
+        pillar->transform.position = glm::vec3{0.0f, 12.0f, 24.0f};
+        pillar->transform.scale = glm::vec3{3.5f, 3.5f, 3.5f};
+        set_node_asset(*pillar, "assets/models/sample_pillar.glb");
+    }
 }
 
 NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) noexcept {
@@ -276,6 +287,10 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
         snap.entries[i].id = nodes_[i].id;
         snap.entries[i].transform = nodes_[i].transform;
         snap.entries[i].active = nodes_[i].active;
+        snap.entries[i].albedo_tint = nodes_[i].albedo_tint;
+        snap.entries[i].metallic_scale = nodes_[i].metallic_scale;
+        snap.entries[i].roughness_scale = nodes_[i].roughness_scale;
+        snap.entries[i].cast_shadows = nodes_[i].cast_shadows;
     }
     snap.sun = sun_;
     snap.swarm = swarm_;
@@ -288,6 +303,10 @@ void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
         if (SceneNode* node = find_node(snap.entries[i].id)) {
             node->transform = snap.entries[i].transform;
             node->active = snap.entries[i].active;
+            node->albedo_tint = snap.entries[i].albedo_tint;
+            node->metallic_scale = snap.entries[i].metallic_scale;
+            node->roughness_scale = snap.entries[i].roughness_scale;
+            node->cast_shadows = snap.entries[i].cast_shadows;
         }
     }
     sun_ = snap.sun;

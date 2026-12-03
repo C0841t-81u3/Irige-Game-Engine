@@ -25,6 +25,7 @@ enum class NodeType : std::uint8_t {
     DirectionalLight,
     Terrain,
     EntitySwarm,
+    MeshInstance,
 };
 
 [[nodiscard]] const char* node_type_label(NodeType type) noexcept;
@@ -46,6 +47,14 @@ struct SceneNode {
     Transform transform{};
     char script_path[kMaxScriptPathLen]{};
     bool script_enabled{true};
+
+    // MeshInstance (glTF 2.0 / PBR) properties
+    char asset_path[kMaxScriptPathLen]{};
+    glm::vec3 albedo_tint{1.0f, 1.0f, 1.0f};
+    float metallic_scale{1.0f};
+    float roughness_scale{1.0f};
+    bool cast_shadows{true};
+    int model_cache_idx{-1};
 };
 
 struct SunSettings {
@@ -54,6 +63,10 @@ struct SunSettings {
     float intensity{3.2f};
     glm::vec3 color{1.0f, 0.766f, 0.547f};
     float fog_density{0.0042f};
+    bool cast_shadows{true};
+    std::uint32_t shadow_resolution{2048u};
+    float shadow_radius{120.0f};
+    float shadow_bias{0.0015f};
 
     [[nodiscard]] glm::vec3 direction() const noexcept;
     [[nodiscard]] glm::vec3 hdr_radiance() const noexcept { return color * intensity; }
@@ -78,6 +91,10 @@ struct SceneSnapshotEntry {
     NodeId id{kInvalidNodeId};
     Transform transform{};
     bool active{true};
+    glm::vec3 albedo_tint{1.0f, 1.0f, 1.0f};
+    float metallic_scale{1.0f};
+    float roughness_scale{1.0f};
+    bool cast_shadows{true};
 };
 
 /// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
@@ -113,6 +130,7 @@ public:
     [[nodiscard]] NodeId sun_node_id() const noexcept { return sun_node_id_; }
     [[nodiscard]] NodeId terrain_node_id() const noexcept { return terrain_node_id_; }
     [[nodiscard]] NodeId swarm_node_id() const noexcept { return swarm_node_id_; }
+    [[nodiscard]] NodeId sample_pillar_node_id() const noexcept { return sample_pillar_node_id_; }
 
     [[nodiscard]] SunSettings& sun() noexcept { return sun_; }
     [[nodiscard]] const SunSettings& sun() const noexcept { return sun_; }
@@ -133,6 +151,7 @@ public:
 
     static void set_node_name(SceneNode& node, std::string_view name) noexcept;
     static void set_node_script(SceneNode& node, std::string_view path) noexcept;
+    static void set_node_asset(SceneNode& node, std::string_view path) noexcept;
 
 private:
     std::array<SceneNode, kMaxSceneNodes> nodes_{};
@@ -144,6 +163,7 @@ private:
     NodeId sun_node_id_{kInvalidNodeId};
     NodeId terrain_node_id_{kInvalidNodeId};
     NodeId swarm_node_id_{kInvalidNodeId};
+    NodeId sample_pillar_node_id_{kInvalidNodeId};
 
     SunSettings sun_{};
     TerrainSettings terrain_{};

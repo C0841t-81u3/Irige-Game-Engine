@@ -1,10 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#include "assets/gltf_importer.hpp"
 #include "core/arena.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
@@ -13,7 +15,9 @@
 #include "rhi/framebuffer.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
+#include "rhi/mesh_pass.hpp"
 #include "rhi/renderer.hpp"
+#include "rhi/shadow_pass.hpp"
 #include "scene/camera.hpp"
 #include "scene/scene.hpp"
 #include "scripting/native_script_host.hpp"
@@ -34,6 +38,7 @@ struct CachedAssetEntry {
     std::uint64_t size_bytes{0};
     bool is_directory{false};
     bool is_script_library{false};
+    bool is_model_asset{false};
 };
 
 /// Godot-inspired Stage 2 Editor hosting the docked workspace, 3D FBO viewport,
@@ -72,6 +77,8 @@ public:
     [[nodiscard]] const scene::Camera& camera() const noexcept { return camera_; }
     [[nodiscard]] ConsoleLog& console() noexcept { return console_; }
     [[nodiscard]] const rhi::Framebuffer& viewport_framebuffer() const noexcept { return viewport_fbo_; }
+    [[nodiscard]] const rhi::ShadowPass& shadow_pass() const noexcept { return shadow_pass_; }
+    [[nodiscard]] const assets::GpuMeshModel* cached_model(int cache_idx) const noexcept;
     [[nodiscard]] scripting::NativeScriptHost& script_host() noexcept { return script_host_; }
     [[nodiscard]] const scripting::NativeScriptHost& script_host() const noexcept { return script_host_; }
     [[nodiscard]] IrigeEcsWorld* ecs_world() noexcept { return ecs_world_; }
@@ -98,6 +105,8 @@ private:
     void regenerate_terrain();
     void refresh_asset_browser();
     void attach_default_example_scripts();
+    bool assign_node_model(scene::SceneNode& node, std::string_view raw_path);
+    void spawn_or_assign_model_from_browser(std::string_view raw_path);
     void log_message(IrigeLogLevel level, const char* msg) noexcept;
 
     static void api_log(void* ctx, IrigeLogLevel level, const char* message);
@@ -127,9 +136,20 @@ private:
     bool has_play_snapshot_{false};
     std::uint32_t added_node_counter_{1};
 
+    static constexpr std::size_t kMaxModelAssets = 32;
+    struct CachedModelAsset {
+        char path[scene::kMaxScriptPathLen]{};
+        assets::GpuMeshModel model{};
+        bool loaded{false};
+    };
+
     rhi::Framebuffer viewport_fbo_{};
     rhi::MeshLibrary mesh_library_{};
     rhi::InstancedPass instanced_pass_{};
+    rhi::ShadowPass shadow_pass_{};
+    rhi::MeshPass mesh_pass_{};
+    std::array<CachedModelAsset, kMaxModelAssets> model_cache_{};
+
     IrigeEcsWorld* ecs_world_{nullptr};
     IrigeEcsWorld* ecs_play_snapshot_{nullptr};
     std::uint32_t last_draw_calls_{0};

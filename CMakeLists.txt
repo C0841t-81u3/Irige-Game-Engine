@@ -145,9 +145,37 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(glfw glm imgui)
+# cgltf v1.15 - Single-header glTF 2.0 / GLB parser
+FetchContent_Declare(
+    cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG        v1.15
+    GIT_SHALLOW    TRUE
+)
+
+# stb (pinned commit) - Image decoding (stb_image.h)
+FetchContent_Declare(
+    stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG        6b5799bae8a1fe3792691ef4b72ae26434c3e799
+)
+
+FetchContent_MakeAvailable(glfw glm imgui cgltf stb)
 
 find_package(OpenGL REQUIRED)
+
+add_library(irige_asset_deps STATIC
+    src/third_party/asset_deps.c
+)
+target_include_directories(irige_asset_deps SYSTEM PUBLIC
+    "${cgltf_SOURCE_DIR}"
+    "${stb_SOURCE_DIR}"
+)
+if(MSVC)
+    target_compile_options(irige_asset_deps PRIVATE /W0)
+else()
+    target_compile_options(irige_asset_deps PRIVATE -w)
+endif()
 
 add_library(imgui STATIC
     "${imgui_SOURCE_DIR}/imgui.cpp"
@@ -176,14 +204,18 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(irige_engine
     src/main.cpp
+    src/assets/gltf_importer.cpp
     src/editor/editor_app.cpp
     src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
+    src/rhi/mesh_pass.cpp
     src/rhi/renderer.cpp
     src/rhi/shader_utils.cpp
+    src/rhi/shadow_pass.cpp
+    src/rhi/texture.cpp
     src/scene/scene.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
@@ -196,6 +228,7 @@ target_include_directories(irige_engine PRIVATE
 
 target_link_libraries(irige_engine PRIVATE
     irige_core
+    irige_asset_deps
     imgui
     glfw
     glm::glm
@@ -208,12 +241,15 @@ else()
     target_compile_options(irige_engine PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Copy GLSL shaders next to the compiled executable after every build
+# Copy GLSL shaders and runtime assets next to the compiled executable after every build
 add_custom_command(TARGET irige_engine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         "$<TARGET_FILE_DIR:irige_engine>/shaders"
-    COMMENT "Copying GLSL shaders to build output directory"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:irige_engine>/assets"
+    COMMENT "Copying GLSL shaders and assets to build output directory"
 )
 
 # ---------------------------------------------------------------------------
@@ -256,14 +292,18 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(irige_tests
         tests/irige_stage2_tests.cpp
+        src/assets/gltf_importer.cpp
         src/editor/editor_app.cpp
         src/editor/theme.cpp
         src/rhi/framebuffer.cpp
         src/rhi/gl_loader.cpp
         src/rhi/instanced_pass.cpp
         src/rhi/mesh_library.cpp
+        src/rhi/mesh_pass.cpp
         src/rhi/renderer.cpp
         src/rhi/shader_utils.cpp
+        src/rhi/shadow_pass.cpp
+        src/rhi/texture.cpp
         src/scene/scene.cpp
         src/scripting/native_script_host.cpp
         src/world/terrain.cpp
@@ -276,6 +316,7 @@ if(BUILD_TESTING)
 
     target_link_libraries(irige_tests PRIVATE
         irige_core
+        irige_asset_deps
         imgui
         glfw
         glm::glm

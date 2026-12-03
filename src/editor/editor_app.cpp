@@ -42,6 +42,11 @@ bool is_shared_library_ext(const std::filesystem::path& p) {
     return ext == ".so" || ext == ".dll" || ext == ".dylib";
 }
 
+bool is_model_file_ext(const std::filesystem::path& p) {
+    const std::string ext = p.extension().string();
+    return ext == ".glb" || ext == ".gltf";
+}
+
 bool is_core_scene_node(const scene::Scene& scene, scene::NodeId id) noexcept {
     return id == scene.root_id() ||
            id == scene.camera_node_id() ||
@@ -57,26 +62,40 @@ const char* node_badge(scene::NodeType type) noexcept {
         case scene::NodeType::DirectionalLight: return "[Sun]";
         case scene::NodeType::Terrain:          return "[Mesh]";
         case scene::NodeType::EntitySwarm:      return "[Swarm]";
+        case scene::NodeType::MeshInstance:     return "[GLTF]";
         case scene::NodeType::Empty:            return "[Node]";
     }
     return "[Node]";
 }
 
-std::string resolve_shader_file(
+float sample_scene_terrain_height(const scene::Scene& scene, float x, float z) noexcept {
+    const auto& ts = scene.terrain();
+    world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
+    cfg.world_size = ts.world_size;
+    cfg.max_height = ts.max_height;
+    cfg.octaves = ts.octaves;
+    return world::sample_highland_height(x, z, cfg);
+}
+
+std::string resolve_asset_file(
     const std::filesystem::path& exe_dir,
     const std::filesystem::path& project_root,
-    std::string_view rel_path) {
+    std::string_view raw_path) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path p1 = exe_dir / rel_path;
+    const fs::path direct(raw_path);
+    if (fs::exists(direct, ec)) {
+        return direct.string();
+    }
+    const fs::path p1 = exe_dir / direct;
     if (fs::exists(p1, ec)) {
         return p1.string();
     }
-    const fs::path p2 = project_root / rel_path;
+    const fs::path p2 = project_root / direct;
     if (fs::exists(p2, ec)) {
         return p2.string();
     }
-    return fs::path(rel_path).string();
+    return direct.string();
 }
 
 void extract_frustum_planes(const glm::mat4& vp, float out_planes[24]) noexcept {
@@ -154,11 +173,37 @@ bool EditorApp::init(
         return false;
     }
 
-    const std::string inst_vert = resolve_shader_file(exe_dir_, project_root_, "shaders/pbr_instanced.vert");
-    const std::string inst_frag = resolve_shader_file(exe_dir_, project_root_, "shaders/pbr_instanced.frag");
+    const std::string inst_vert = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_instanced.vert");
+    const std::string inst_frag = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_instanced.frag");
     if (!instanced_pass_.init(inst_vert, inst_frag)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize GPU indirect instanced pass");
         return false;
+    }
+
+    const rhi::ShadowShaderPaths shadow_paths{
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_terrain.vert"),
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_terrain.frag"),
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_instanced.vert"),
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_instanced.frag"),
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_mesh.vert"),
+        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_mesh.frag"),
+    };
+    if (!shadow_pass_.init(shadow_paths, static_cast<int>(scene_.sun().shadow_resolution))) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize directional shadow pass");
+        return false;
+    }
+
+    const std::string mesh_vert = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_mesh.vert");
+    const std::string mesh_frag = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_mesh.frag");
+    if (!mesh_pass_.init(mesh_vert, mesh_frag)) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize glTF PBR mesh pass");
+        return false;
+    }
+
+    if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
+        pillar->transform.position.y = sample_scene_terrain_height(
+            scene_, pillar->transform.position.x, pillar->transform.position.z);
+        assign_node_model(*pillar, pillar->asset_path);
     }
 
     ecs_world_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
@@ -230,7 +275,7 @@ bool EditorApp::init(
     log_message(IRIGE_LOG_INFO, buf);
     std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
     log_message(IRIGE_LOG_INFO, buf);
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 3 workspace ready (Rust SoA ECS + GPU Indirect Instancing).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 4 workspace ready (PCF Directional Shadows + glTF 2.0 PBR Importer).");
     return true;
 }
 
@@ -239,6 +284,13 @@ void EditorApp::shutdown() noexcept {
         stop_play_mode();
     }
     script_host_.shutdown();
+    for (auto& slot : model_cache_) {
+        slot.model.destroy();
+        slot.path[0] = '\0';
+        slot.loaded = false;
+    }
+    mesh_pass_.shutdown();
+    shadow_pass_.shutdown();
     instanced_pass_.shutdown();
     mesh_library_.destroy();
     viewport_fbo_.destroy();
@@ -398,6 +450,112 @@ void EditorApp::respawn_swarm() {
     log_message(IRIGE_LOG_INFO, msg);
 }
 
+const assets::GpuMeshModel* EditorApp::cached_model(int cache_idx) const noexcept {
+    if (cache_idx < 0 || static_cast<std::size_t>(cache_idx) >= kMaxModelAssets) {
+        return nullptr;
+    }
+    const auto& slot = model_cache_[static_cast<std::size_t>(cache_idx)];
+    return (slot.loaded && slot.model.is_valid()) ? &slot.model : nullptr;
+}
+
+bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_path) {
+    if (raw_path.empty()) {
+        node.asset_path[0] = '\0';
+        node.model_cache_idx = -1;
+        return true;
+    }
+
+    scene::Scene::set_node_asset(node, raw_path);
+    const std::string resolved = resolve_asset_file(exe_dir_, project_root_, raw_path);
+
+    for (std::size_t i = 0; i < kMaxModelAssets; ++i) {
+        if (model_cache_[i].loaded &&
+            (std::string_view(model_cache_[i].path) == resolved ||
+             std::string_view(model_cache_[i].path) == raw_path)) {
+            node.model_cache_idx = static_cast<int>(i);
+            return true;
+        }
+    }
+
+    int free_idx = -1;
+    for (std::size_t i = 0; i < kMaxModelAssets; ++i) {
+        if (!model_cache_[i].loaded) {
+            free_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (free_idx < 0) {
+        log_message(IRIGE_LOG_ERROR, "[Assets] Model cache limit (32) reached");
+        return false;
+    }
+
+    auto& slot = model_cache_[static_cast<std::size_t>(free_idx)];
+    std::string err;
+    if (!assets::GltfImporter::load(resolved, slot.model, err)) {
+        node.model_cache_idx = -1;
+        char err_buf[384];
+        std::snprintf(err_buf, sizeof(err_buf), "[Assets] Failed to import '%.*s': %s",
+                      static_cast<int>(std::min<std::size_t>(raw_path.size(), 180)),
+                      raw_path.data(),
+                      err.c_str());
+        log_message(IRIGE_LOG_ERROR, err_buf);
+        return false;
+    }
+
+    copy_cstr(slot.path, sizeof(slot.path), resolved);
+    slot.loaded = true;
+    node.model_cache_idx = free_idx;
+
+    char ok_buf[256];
+    std::snprintf(ok_buf, sizeof(ok_buf),
+                  "[Assets] Imported '%s' (%zu prims, %u tris, %zu textures, %.2f MB VRAM)",
+                  std::filesystem::path(resolved).filename().string().c_str(),
+                  slot.model.primitives.size(),
+                  slot.model.total_triangles,
+                  slot.model.textures.size(),
+                  static_cast<double>(slot.model.total_vram_bytes) / (1024.0 * 1024.0));
+    log_message(IRIGE_LOG_INFO, ok_buf);
+    return true;
+}
+
+void EditorApp::spawn_or_assign_model_from_browser(std::string_view raw_path) {
+    if (scene::SceneNode* sel = scene_.find_node(selected_node_id_);
+        sel && sel->type == scene::NodeType::MeshInstance) {
+        assign_node_model(*sel, raw_path);
+        return;
+    }
+
+    const std::string stem = std::filesystem::path(raw_path).stem().string();
+    char name_buf[64];
+    std::snprintf(name_buf, sizeof(name_buf), "%.*s_%u",
+                  static_cast<int>(std::min<std::size_t>(stem.size(), 44)),
+                  stem.empty() ? "Mesh" : stem.c_str(),
+                  added_node_counter_++);
+    const scene::NodeId created = scene_.add_node(name_buf, scene::NodeType::MeshInstance, scene_.root_id());
+    if (created == scene::kInvalidNodeId) {
+        log_message(IRIGE_LOG_WARN, "[Scene] Maximum node capacity reached");
+        return;
+    }
+    if (scene::SceneNode* node = scene_.find_node(created)) {
+        glm::vec3 fwd = camera_.forward();
+        fwd.y = 0.0f;
+        if (glm::dot(fwd, fwd) > 1e-4f) {
+            fwd = glm::normalize(fwd);
+        } else {
+            fwd = glm::vec3{0.0f, 0.0f, -1.0f};
+        }
+        const glm::vec3 spawn_xz = camera_.position + fwd * 22.0f;
+        node->transform.position = glm::vec3{
+            spawn_xz.x,
+            sample_scene_terrain_height(scene_, spawn_xz.x, spawn_xz.z),
+            spawn_xz.z,
+        };
+        node->transform.scale = glm::vec3{2.5f, 2.5f, 2.5f};
+        assign_node_model(*node, raw_path);
+        selected_node_id_ = created;
+    }
+}
+
 void EditorApp::regenerate_terrain() {
     const auto& ts = scene_.terrain();
     world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
@@ -411,6 +569,10 @@ void EditorApp::regenerate_terrain() {
 
     if (ecs_world_) {
         irige_ecs_step(ecs_world_, 0.0f, ts.world_size * 0.45f, 0.0f, ts.world_size, ts.max_height, ts.seed);
+    }
+    if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
+        pillar->transform.position.y = sample_scene_terrain_height(
+            scene_, pillar->transform.position.x, pillar->transform.position.z);
     }
 
     char msg[192];
@@ -446,6 +608,7 @@ void EditorApp::refresh_asset_browser() {
         copy_cstr(item.full_path, sizeof(item.full_path), p.string());
         item.is_directory = entry.is_directory(ec);
         item.is_script_library = !item.is_directory && is_shared_library_ext(p);
+        item.is_model_asset = !item.is_directory && is_model_file_ext(p);
         if (!item.is_directory) {
             item.size_bytes = entry.file_size(ec);
         }
@@ -783,6 +946,24 @@ void EditorApp::draw_scene_tree_panel() {
         if (ImGui::MenuItem("DirectionalLight")) {
             create_with_type(scene::NodeType::DirectionalLight, "Light");
         }
+        if (ImGui::MenuItem("MeshInstance (glTF)")) {
+            create_with_type(scene::NodeType::MeshInstance, "Mesh");
+            if (scene::SceneNode* added = scene_.find_node(selected_node_id_)) {
+                glm::vec3 fwd = camera_.forward();
+                fwd.y = 0.0f;
+                if (glm::dot(fwd, fwd) > 1e-4f) {
+                    fwd = glm::normalize(fwd);
+                } else {
+                    fwd = glm::vec3{0.0f, 0.0f, -1.0f};
+                }
+                const glm::vec3 pos_xz = camera_.position + fwd * 22.0f;
+                added->transform.position = glm::vec3{
+                    pos_xz.x,
+                    sample_scene_terrain_height(scene_, pos_xz.x, pos_xz.z),
+                    pos_xz.z,
+                };
+            }
+        }
         ImGui::EndPopup();
     }
 
@@ -879,6 +1060,25 @@ void EditorApp::draw_inspector_panel() {
             ImGui::ColorEdit3("Sun Color", &sun.color.x);
             ImGui::SliderFloat("Fog Density", &sun.fog_density, 0.0f, 0.02f, "%.5f");
         }
+        if (ImGui::CollapsingHeader("Shadow Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& sun = scene_.sun();
+            ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
+            static const char* kResLabels[] = {"1024 x 1024", "2048 x 2048", "4096 x 4096"};
+            static constexpr std::uint32_t kResValues[] = {1024u, 2048u, 4096u};
+            int res_idx = (sun.shadow_resolution <= 1024u) ? 0 : (sun.shadow_resolution <= 2048u ? 1 : 2);
+            if (ImGui::Combo("Resolution", &res_idx, kResLabels, 3)) {
+                sun.shadow_resolution = kResValues[res_idx];
+                shadow_pass_.resize(static_cast<int>(sun.shadow_resolution));
+            }
+            ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
+            ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
+            ImGui::TextColored(
+                theme::kTextMuted,
+                "Shadow Map: %dx%d  |  VRAM: %.2f MB",
+                shadow_pass_.resolution(),
+                shadow_pass_.resolution(),
+                static_cast<double>(shadow_pass_.vram_bytes()) / (1024.0 * 1024.0));
+        }
     }
 
     if (node->id == scene_.terrain_node_id()) {
@@ -957,6 +1157,42 @@ void EditorApp::draw_inspector_panel() {
         }
     }
 
+    if (node->type == scene::NodeType::MeshInstance) {
+        if (ImGui::CollapsingHeader("Mesh Instance (glTF 2.0 / PBR)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const bool enter_model = ImGui::InputTextWithHint(
+                "Model Path",
+                "assets/models/sample_pillar.glb",
+                node->asset_path,
+                sizeof(node->asset_path),
+                ImGuiInputTextFlags_EnterReturnsTrue);
+
+            if (enter_model || ImGui::Button("Load / Apply Model")) {
+                assign_node_model(*node, node->asset_path);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear Model")) {
+                assign_node_model(*node, "");
+            }
+
+            ImGui::ColorEdit3("Albedo Tint", &node->albedo_tint.x);
+            ImGui::SliderFloat("Metallic Scale", &node->metallic_scale, 0.0f, 2.0f, "%.2f");
+            ImGui::SliderFloat("Roughness Scale", &node->roughness_scale, 0.05f, 2.0f, "%.2f");
+            ImGui::Checkbox("Cast Shadows", &node->cast_shadows);
+
+            if (const assets::GpuMeshModel* model = cached_model(node->model_cache_idx)) {
+                ImGui::TextColored(
+                    theme::kTextMuted,
+                    "Prims: %zu  |  Tris: %u  |  Textures: %zu  |  VRAM: %.2f MB",
+                    model->primitives.size(),
+                    model->total_triangles,
+                    model->textures.size(),
+                    static_cast<double>(model->total_vram_bytes) / (1024.0 * 1024.0));
+            } else {
+                ImGui::TextColored(theme::kWarnAmber, "No valid glTF model loaded.");
+            }
+        }
+    }
+
     if (ImGui::CollapsingHeader("Native Script", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (ImGui::Checkbox("Script Enabled", &node->script_enabled)) {
             script_host_.sync_node(node->id, node->script_path, node->script_enabled,
@@ -1015,12 +1251,7 @@ void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_contr
             camera_.move(fwd, str, up, fdt, sprint);
 
             if (moving && camera_.clamp_to_terrain) {
-                const auto& ts = scene_.terrain();
-                world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
-                cfg.world_size = ts.world_size;
-                cfg.max_height = ts.max_height;
-                cfg.octaves = ts.octaves;
-                const float ground_y = world::sample_highland_height(camera_.position.x, camera_.position.z, cfg);
+                const float ground_y = sample_scene_terrain_height(scene_, camera_.position.x, camera_.position.z);
                 if (camera_.position.y < ground_y + 2.2f) {
                     camera_.position.y = ground_y + 2.2f;
                 }
@@ -1113,7 +1344,7 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
 
     step_simulation(timer, allow_camera_controls);
 
-    // Render PBR terrain + indirect instanced ECS swarm into the offscreen FBO (zero per-frame heap allocations)
+    // Render directional shadow pass + PBR terrain + indirect ECS swarm + glTF PBR meshes (zero per-frame heap allocs)
     auto frame_slot = frame_arena.alloc_array<rhi::FrameUniforms>(1);
     if (!frame_slot.empty()) {
         auto& frame = frame_slot[0];
@@ -1124,17 +1355,86 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
         const bool terrain_active = !terrain_node || terrain_node->active;
         frame.model = terrain_active ? scene_.world_matrix(scene_.terrain_node_id()) : glm::mat4(1.0f);
         frame.camera_pos = camera_.position;
-        frame.sun_dir = scene_.sun().direction();
+        const auto& sun_cfg = scene_.sun();
+        frame.sun_dir = sun_cfg.direction();
         const scene::SceneNode* sun_node = scene_.find_node(scene_.sun_node_id());
         const bool sun_active = !sun_node || sun_node->active;
-        frame.sun_color = sun_active ? scene_.sun().hdr_radiance() : glm::vec3(0.0f);
-        frame.fog_density = scene_.sun().fog_density;
+        frame.sun_color = sun_active ? sun_cfg.hdr_radiance() : glm::vec3(0.0f);
+        frame.fog_density = sun_cfg.fog_density;
 
         const scene::SceneNode* swarm_node = scene_.find_node(scene_.swarm_node_id());
         const bool swarm_active = !swarm_node || swarm_node->active;
         const std::uint32_t total_entities = ecs_world_ ? irige_ecs_count(ecs_world_) : 0u;
         std::uint32_t visible_entities = 0u;
+        std::uint32_t draw_calls = 0u;
 
+        // 1. Directional Shadow Map Pass (texel-snapped orthographic projection)
+        if (shadow_pass_.is_valid()) {
+            shadow_pass_.resize(static_cast<int>(sun_cfg.shadow_resolution));
+
+            glm::vec3 cam_fwd_xz{camera_.forward().x, 0.0f, camera_.forward().z};
+            if (glm::dot(cam_fwd_xz, cam_fwd_xz) > 1e-4f) {
+                cam_fwd_xz = glm::normalize(cam_fwd_xz);
+            } else {
+                cam_fwd_xz = glm::vec3{0.0f, 0.0f, -1.0f};
+            }
+            const glm::vec3 shadow_focus = camera_.position + cam_fwd_xz * (sun_cfg.shadow_radius * 0.45f);
+            frame.light_view_proj = shadow_pass_.compute_light_view_proj(
+                frame.sun_dir, shadow_focus, sun_cfg.shadow_radius);
+            frame.shadow_map_texture = shadow_pass_.depth_texture();
+            frame.shadow_enabled = (sun_active && sun_cfg.cast_shadows) ? 1.0f : 0.0f;
+            frame.shadow_bias = sun_cfg.shadow_bias;
+
+            if (sun_active && sun_cfg.cast_shadows) {
+                std::span<IrigeInstanceData> shadow_inst_staging;
+                std::span<rhi::DrawElementsIndirectCommand> shadow_cmds;
+                std::array<IrigeDrawBucket, rhi::InstancedPass::kMeshBuckets> shadow_buckets{};
+                std::uint32_t shadow_vis = 0u;
+
+                if (swarm_active && total_entities > 0 && instanced_pass_.is_valid() && mesh_library_.is_valid()) {
+                    shadow_inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
+                    shadow_cmds = frame_arena.alloc_array<rhi::DrawElementsIndirectCommand>(
+                        rhi::InstancedPass::kMeshBuckets);
+                    if (!shadow_inst_staging.empty() && !shadow_cmds.empty()) {
+                        float light_planes[24]{};
+                        extract_frustum_planes(frame.light_view_proj, light_planes);
+                        shadow_vis = irige_ecs_cull_and_pack(
+                            ecs_world_,
+                            light_planes,
+                            1u,
+                            shadow_inst_staging.data(),
+                            static_cast<std::uint32_t>(shadow_inst_staging.size()),
+                            shadow_buckets.data(),
+                            static_cast<std::uint32_t>(shadow_buckets.size()));
+                    }
+                }
+
+                shadow_pass_.begin(frame.light_view_proj);
+                if (terrain_active) {
+                    shadow_pass_.draw_terrain(*renderer_, frame.model);
+                    ++draw_calls;
+                }
+                if (shadow_vis > 0 && !shadow_inst_staging.empty() && !shadow_cmds.empty()) {
+                    draw_calls += shadow_pass_.draw_instanced(
+                        instanced_pass_,
+                        mesh_library_,
+                        std::span<const IrigeInstanceData>{shadow_inst_staging.data(), shadow_vis},
+                        shadow_buckets,
+                        shadow_cmds);
+                }
+                for (const auto& node : scene_.nodes()) {
+                    if (!node.active || node.type != scene::NodeType::MeshInstance || !node.cast_shadows) {
+                        continue;
+                    }
+                    if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
+                        draw_calls += shadow_pass_.draw_model(*model, scene_.world_matrix(node.id));
+                    }
+                }
+                shadow_pass_.end();
+            }
+        }
+
+        // 2. Main Camera Frustum Cull & Pack for 10K Instanced Entities
         std::span<IrigeInstanceData> inst_staging;
         std::span<rhi::DrawElementsIndirectCommand> cmd_staging;
         std::array<IrigeDrawBucket, rhi::InstancedPass::kMeshBuckets> buckets{};
@@ -1156,7 +1456,7 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
             }
         }
 
-        std::uint32_t draw_calls = 0u;
+        // 3. Color PBR Render Pass into Offscreen Viewport FBO
         viewport_fbo_.bind();
         renderer_->resize(viewport_fbo_.width(), viewport_fbo_.height());
         renderer_->begin_frame();
@@ -1171,6 +1471,22 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
                 std::span<const IrigeInstanceData>{inst_staging.data(), visible_entities},
                 buckets,
                 cmd_staging);
+        }
+        if (mesh_pass_.is_valid()) {
+            for (const auto& node : scene_.nodes()) {
+                if (!node.active || node.type != scene::NodeType::MeshInstance) {
+                    continue;
+                }
+                if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
+                    draw_calls += mesh_pass_.draw_model(
+                        frame,
+                        *model,
+                        scene_.world_matrix(node.id),
+                        node.albedo_tint,
+                        node.metallic_scale,
+                        node.roughness_scale);
+                }
+            }
         }
         viewport_fbo_.unbind();
 
@@ -1224,18 +1540,29 @@ void EditorApp::draw_asset_browser_panel() {
         refresh_asset_browser();
     }
     ImGui::SameLine();
+    if (ImGui::Button("Models")) {
+        const std::filesystem::path models_dir = project_root_ / "assets" / "models";
+        const std::filesystem::path exe_models = exe_dir_ / "assets" / "models";
+        std::error_code ec;
+        browser_dir_ = std::filesystem::exists(models_dir, ec) ? models_dir : exe_models;
+        refresh_asset_browser();
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Refresh")) {
         refresh_asset_browser();
     }
     ImGui::SameLine();
 
-    const bool has_selected_lib =
+    const bool has_valid_sel =
         selected_browser_index_ >= 0 &&
-        static_cast<std::size_t>(selected_browser_index_) < browser_entries_.size() &&
-        browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_script_library;
+        static_cast<std::size_t>(selected_browser_index_) < browser_entries_.size();
+    const bool has_selected_lib =
+        has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_script_library;
+    const bool has_selected_model =
+        has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_model_asset;
 
     ImGui::BeginDisabled(!has_selected_lib || selected_node_id_ == scene::kInvalidNodeId);
-    if (ImGui::Button("Attach to Selected Node")) {
+    if (ImGui::Button("Attach Script")) {
         const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
         if (scene::SceneNode* target = scene_.find_node(selected_node_id_)) {
             scene::Scene::set_node_script(*target, entry.full_path);
@@ -1246,6 +1573,13 @@ void EditorApp::draw_asset_browser_panel() {
                 script_host_.pause_all();
             }
         }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!has_selected_model);
+    if (ImGui::Button("Spawn / Assign Model")) {
+        const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
+        spawn_or_assign_model_from_browser(entry.full_path);
     }
     ImGui::EndDisabled();
 
@@ -1266,16 +1600,21 @@ void EditorApp::draw_asset_browser_panel() {
         } else if (entry.is_script_library) {
             std::snprintf(row_label, sizeof(row_label), "[LIB]  %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
+        } else if (entry.is_model_asset) {
+            std::snprintf(row_label, sizeof(row_label), "[GLTF] %s  (%.1f KB)",
+                          entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         } else {
             std::snprintf(row_label, sizeof(row_label), "       %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         }
 
-        const bool pushed_color = entry.is_directory || entry.is_script_library;
+        const bool pushed_color = entry.is_directory || entry.is_script_library || entry.is_model_asset;
         if (entry.is_directory) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kAccentBlueHover);
         } else if (entry.is_script_library) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kSuccessGreen);
+        } else if (entry.is_model_asset) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarnAmber);
         }
 
         ImGui::PushID(static_cast<int>(i));
@@ -1303,6 +1642,8 @@ void EditorApp::draw_asset_browser_panel() {
                             script_host_.pause_all();
                         }
                     }
+                } else if (entry.is_model_asset) {
+                    spawn_or_assign_model_from_browser(entry.full_path);
                 }
             }
         }
