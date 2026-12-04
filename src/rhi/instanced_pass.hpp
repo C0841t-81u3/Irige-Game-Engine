@@ -62,6 +62,15 @@ public:
         std::span<const IrigeDrawBucket> buckets,
         std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept;
 
+    /// Convenience helper rendering instances targeting a single procedural megabuffer submesh
+    /// (used e.g. for `CharacterBody3D` capsules with zero extra shaders or heap allocations).
+    std::uint32_t render_submesh(
+        const FrameUniforms& frame,
+        const MeshLibrary& meshes,
+        std::uint32_t submesh_idx,
+        std::span<const IrigeInstanceData> instances,
+        std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept;
+
     [[nodiscard]] bool is_valid() const noexcept {
         return program_ != 0 && ssbo_ != 0 && indirect_buf_ != 0;
     }

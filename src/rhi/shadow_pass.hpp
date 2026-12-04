@@ -51,6 +51,12 @@ public:
         std::span<const IrigeInstanceData> shadow_instances,
         std::span<const IrigeDrawBucket> buckets,
         std::span<DrawElementsIndirectCommand> cmd_scratch) const noexcept;
+    std::uint32_t draw_instanced_submesh(
+        InstancedPass& instanced_pass,
+        const MeshLibrary& meshes,
+        std::uint32_t submesh_idx,
+        std::span<const IrigeInstanceData> instances,
+        std::span<DrawElementsIndirectCommand> cmd_scratch) const noexcept;
     std::uint32_t draw_model(const assets::GpuMeshModel& model, const glm::mat4& model_matrix) const noexcept;
     void end() noexcept;
 

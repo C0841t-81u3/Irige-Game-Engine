@@ -1,6 +1,7 @@
 #include "rhi/shadow_pass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <glm/gtc/matrix_transform.hpp>
@@ -194,6 +195,22 @@ std::uint32_t ShadowPass::draw_instanced(
     instanced_pass.dispatch_indirect(meshes, active_cmds);
     gl::UseProgram(0);
     return 1u;
+}
+
+std::uint32_t ShadowPass::draw_instanced_submesh(
+    InstancedPass& instanced_pass,
+    const MeshLibrary& meshes,
+    std::uint32_t submesh_idx,
+    std::span<const IrigeInstanceData> instances,
+    std::span<DrawElementsIndirectCommand> cmd_scratch) const noexcept {
+    if (instances.empty() || submesh_idx >= InstancedPass::kMeshBuckets) {
+        return 0u;
+    }
+    std::array<IrigeDrawBucket, InstancedPass::kMeshBuckets> buckets{};
+    const std::uint32_t clamped = static_cast<std::uint32_t>(
+        std::min(instances.size(), InstancedPass::kMaxInstances));
+    buckets[submesh_idx] = IrigeDrawBucket{0u, clamped};
+    return draw_instanced(instanced_pass, meshes, instances.subspan(0u, clamped), buckets, cmd_scratch);
 }
 
 std::uint32_t ShadowPass::draw_model(const assets::GpuMeshModel& model, const glm::mat4& model_matrix) const noexcept {

@@ -1,6 +1,7 @@
 #include "rhi/instanced_pass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <glm/gtc/type_ptr.hpp>
 
 #include "rhi/gl_loader.hpp"
@@ -173,6 +174,21 @@ std::uint32_t InstancedPass::render(
     dispatch_indirect(meshes, active_cmds);
     gl::UseProgram(0);
     return 1u;
+}
+
+std::uint32_t InstancedPass::render_submesh(
+    const FrameUniforms& frame,
+    const MeshLibrary& meshes,
+    std::uint32_t submesh_idx,
+    std::span<const IrigeInstanceData> instances,
+    std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
+    if (instances.empty() || submesh_idx >= kMeshBuckets) {
+        return 0u;
+    }
+    std::array<IrigeDrawBucket, kMeshBuckets> buckets{};
+    const std::uint32_t clamped = static_cast<std::uint32_t>(std::min(instances.size(), kMaxInstances));
+    buckets[submesh_idx] = IrigeDrawBucket{0u, clamped};
+    return render(frame, meshes, instances.subspan(0u, clamped), buckets, cmd_scratch);
 }
 
 }  // namespace irige::rhi
