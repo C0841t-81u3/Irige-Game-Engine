@@ -251,13 +251,14 @@ int test_scene_hierarchy_and_terrain_clamping() {
     irige::scene::Camera cam;
     scene.sync_to_camera(cam);
 
-    IRIGE_CHECK(scene.node_count() == 6);
+    IRIGE_CHECK(scene.node_count() == 7);
     IRIGE_CHECK(scene.find_node_by_name("Root") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("MainCamera") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SunLight") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("Terrain") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("EntitySwarm") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SamplePillar") != nullptr);
+    IRIGE_CHECK(scene.find_node_by_name("Player") != nullptr);
 
     // Core nodes cannot be removed, and second Root cannot be created
     IRIGE_CHECK(!scene.remove_node(scene.root_id()));
@@ -266,7 +267,7 @@ int test_scene_hierarchy_and_terrain_clamping() {
     IRIGE_CHECK(!scene.remove_node(scene.terrain_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.swarm_node_id()));
     IRIGE_CHECK(scene.add_node("SecondRoot", irige::scene::NodeType::Root) == irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 6);
+    IRIGE_CHECK(scene.node_count() == 7);
 
     // Dangling parent_id falls back cleanly to Root
     const auto orphan = scene.add_node("FallbackChild", irige::scene::NodeType::Empty, 999999ull);
@@ -279,10 +280,10 @@ int test_scene_hierarchy_and_terrain_clamping() {
     const auto child = scene.add_node("PropChild", irige::scene::NodeType::Empty, parent);
     IRIGE_CHECK(parent != irige::scene::kInvalidNodeId);
     IRIGE_CHECK(child != irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 8);
+    IRIGE_CHECK(scene.node_count() == 9);
 
     IRIGE_CHECK(scene.remove_node(parent));
-    IRIGE_CHECK(scene.node_count() == 6);
+    IRIGE_CHECK(scene.node_count() == 7);
     IRIGE_CHECK(scene.find_node(parent) == nullptr);
     IRIGE_CHECK(scene.find_node(child) == nullptr);
 
@@ -380,6 +381,8 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
         &test_api_set_transform,
         &test_api_get_sun,
         &test_api_set_sun,
+        nullptr,
+        nullptr,
         nullptr,
         nullptr,
     };
@@ -896,11 +899,28 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         false,
         nullptr,
         test_history_file));
-    IRIGE_CHECK(editor.scene().node_count() == 6);
+    IRIGE_CHECK(editor.scene().node_count() == 7);
     IRIGE_CHECK(editor.console().count() >= 3);
     IRIGE_CHECK(irige_ecs_count(editor.ecs_world()) == 10000u);
     IRIGE_CHECK(editor.shadow_pass().is_valid());
     IRIGE_CHECK(editor.shadow_pass().resolution() == 2048);
+    IRIGE_CHECK(editor.physics_world() != nullptr);
+    IRIGE_CHECK(irige_physics_collider_count(editor.physics_world()) >= 1u);
+
+    const auto* player_init = editor.scene().find_node(editor.scene().player_node_id());
+    IRIGE_CHECK(player_init != nullptr);
+    IRIGE_CHECK(player_init->type == irige::scene::NodeType::CharacterBody3D);
+    const IrigeTerrainParams init_tp{
+        editor.scene().terrain().world_size,
+        editor.scene().terrain().max_height,
+        editor.scene().terrain().seed,
+        editor.scene().terrain().octaves,
+    };
+    const float player_ground_h = irige_terrain_sample_height(
+        player_init->transform.position.x,
+        player_init->transform.position.z,
+        &init_tp);
+    IRIGE_CHECK(std::abs(player_init->transform.position.y - player_ground_h) < 0.05f);
 
     const auto* pillar_node = editor.scene().find_node(editor.scene().sample_pillar_node_id());
     IRIGE_CHECK(pillar_node != nullptr);
@@ -915,8 +935,8 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(editor.viewport_framebuffer().is_valid());
     IRIGE_CHECK(editor.viewport_framebuffer().width() > 100);
     IRIGE_CHECK(editor.viewport_framebuffer().height() > 100);
-    // 3 shadow draws (terrain + instanced + pillar) + 3 color draws = 6 draws total
-    IRIGE_CHECK(editor.last_draw_calls() == 6u);
+    // 4 shadow draws (terrain + instanced + pillar + player) + 4 color draws = 8 draws total
+    IRIGE_CHECK(editor.last_draw_calls() == 8u);
     IRIGE_CHECK(editor.last_total_entities() == 10000u);
     IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 10000u);
 
@@ -924,16 +944,17 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.scene().swarm().frustum_culling = false;
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_visible_entities() == 10000u);
-    IRIGE_CHECK(editor.last_draw_calls() == 6u);
+    IRIGE_CHECK(editor.last_draw_calls() == 8u);
     editor.scene().swarm().frustum_culling = true;
     editor.tick_and_render(arena, timer);
 
     // Verify zero per-frame C++ / ImGui heap allocations during steady-state 10,000-entity Stopped frames
-    // across EntitySwarm, SunLight Shadow Settings, and MeshInstance Inspectors
+    // across EntitySwarm, SunLight Shadow Settings, MeshInstance, and CharacterBody3D Inspectors
     for (const auto node_to_inspect : {
              editor.scene().swarm_node_id(),
              editor.scene().sun_node_id(),
-             editor.scene().sample_pillar_node_id()}) {
+             editor.scene().sample_pillar_node_id(),
+             editor.scene().player_node_id()}) {
         editor.select_node(node_to_inspect);
         editor.tick_and_render(arena, timer);
 
@@ -956,7 +977,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == 0u);
     IRIGE_CHECK(editor.last_visible_entities() == 0u);
-    IRIGE_CHECK(editor.last_draw_calls() == 4u);  // terrain + pillar in shadow & color
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);  // terrain + pillar + player in shadow & color
 
     editor.scene().swarm().entity_count = IRIGE_ECS_MAX_ENTITIES;
     editor.scene().swarm().frustum_culling = false;
@@ -964,7 +985,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == IRIGE_ECS_MAX_ENTITIES);
     IRIGE_CHECK(editor.last_visible_entities() == IRIGE_ECS_MAX_ENTITIES);
-    IRIGE_CHECK(editor.last_draw_calls() == 6u);
+    IRIGE_CHECK(editor.last_draw_calls() == 8u);
 
     editor.scene().swarm().entity_count = 10000u;
     editor.scene().swarm().frustum_culling = true;
@@ -972,14 +993,14 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == 10000u);
 
-    // Disabling EntitySwarm Active drops indirect draw calls while keeping terrain + pillar intact
+    // Disabling EntitySwarm Active drops indirect draw calls while keeping terrain + pillar + player intact
     editor.scene().find_node(editor.scene().swarm_node_id())->active = false;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 4u);
+    IRIGE_CHECK(editor.last_draw_calls() == 6u);
     IRIGE_CHECK(editor.last_visible_entities() == 0u);
     editor.scene().find_node(editor.scene().swarm_node_id())->active = true;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 6u);
+    IRIGE_CHECK(editor.last_draw_calls() == 8u);
 
     // Verify input isolation: when WantTextInput is active, camera stays locked
     const glm::vec3 cam_before_input = editor.camera().position;
@@ -1033,10 +1054,14 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
 
     const float sun_pre_play = editor.scene().sun().azimuth_rad;
     const float cam_y_pre_play = editor.camera().position.y;
+    const glm::vec3 player_pre_play_pos = editor.scene().find_node(editor.scene().player_node_id())->transform.position;
     editor.enter_play_mode();
     IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Playing);
+    IRIGE_CHECK(editor.is_follow_camera_active());
+    const float cam_z_after_play_start = editor.camera().position.z;
 
-    // Prime 1 frame so Playing button/state stabilizes, then verify zero allocs during Play
+    // Prime 1 frame so Playing button/state stabilizes, then verify zero allocs while sprinting in third-person Play
+    editor.set_character_test_input(1.0f, 0.0f, true, false);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     editor.tick_and_render(arena, timer);
 
@@ -1052,13 +1077,40 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
     IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) > 0.01f);
 
-    // Mutate swarm params during Play and verify Stop restores pre-Play swarm & positions
+    // Stage 6: Continue running north toward SamplePillar (z=24) -> stopped cleanly outside OBB + follow camera tracks
+    for (int i = 0; i < 24; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        editor.tick_and_render(arena, timer);
+    }
+    const auto* player_mid_play = editor.scene().find_node(editor.scene().player_node_id());
+    IRIGE_CHECK(player_mid_play != nullptr);
+    IRIGE_CHECK(player_mid_play->transform.position.z < player_pre_play_pos.z - 0.5f);
+    IRIGE_CHECK(player_mid_play->transform.position.z >= 24.5f);
+    IRIGE_CHECK(editor.camera().position.z < cam_z_after_play_start - 0.3f);
+
+    // Trigger jump in Play mode and verify upward displacement & non-grounded state
+    const float y_before_jump = player_mid_play->transform.position.y;
+    editor.set_character_test_input(0.0f, 0.0f, false, true);
+    for (int i = 0; i < 4; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        editor.tick_and_render(arena, timer);
+    }
+    const auto* player_jumping = editor.scene().find_node(editor.scene().player_node_id());
+    IRIGE_CHECK(player_jumping != nullptr);
+    IRIGE_CHECK(player_jumping->transform.position.y > y_before_jump + 0.1f);
+    IRIGE_CHECK(player_jumping->character_state.is_grounded == 0u);
+
+    // Mutate swarm params during Play and verify Stop restores pre-Play swarm, camera, & Player positions
     editor.scene().swarm().sim_speed = 2.75f;
     editor.scene().swarm().frustum_culling = false;
     editor.stop_play_mode();
     IRIGE_CHECK(editor.simulation_state() == irige::editor::SimulationState::Stopped);
+    IRIGE_CHECK(!editor.is_follow_camera_active());
     IRIGE_CHECK(std::abs(editor.scene().sun().azimuth_rad - sun_pre_play) < 1e-4f);
     IRIGE_CHECK(std::abs(editor.camera().position.y - cam_y_pre_play) < 1e-4f);
+    const auto* player_restored = editor.scene().find_node(editor.scene().player_node_id());
+    IRIGE_CHECK(player_restored != nullptr);
+    IRIGE_CHECK(glm::length(player_restored->transform.position - player_pre_play_pos) < 1e-4f);
     IRIGE_CHECK(std::abs(editor.scene().swarm().sim_speed - 1.0f) < 1e-6f);
     IRIGE_CHECK(editor.scene().swarm().frustum_culling);
 
@@ -1267,6 +1319,15 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     pillar->cast_shadows = false;
     irige::scene::Scene::set_node_script(*pillar, "scripts/custom path.so");
 
+    auto* player = src_scene.find_node(src_scene.player_node_id());
+    IRIGE_CHECK(player != nullptr);
+    player->character.capsule_radius = 0.55f;
+    player->character.move_speed = 9.25f;
+    player->character.arm_length = 7.5f;
+    player->character.shoulder_offset = 0.75f;
+    player->character.follow_camera = false;
+    player->albedo_tint = glm::vec3{0.35f, 0.80f, 0.65f};
+
     const irige::scene::NodeId child_id = src_scene.add_node(
         "PillarChild", irige::scene::NodeType::Empty, pillar->id);
     IRIGE_CHECK(child_id != irige::scene::kInvalidNodeId);
@@ -1283,7 +1344,7 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     irige::scene::Scene dst_scene;
     irige::scene::Camera dst_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(tmp_scene, dst_scene, dst_cam, ser_err));
-    IRIGE_CHECK(dst_scene.node_count() == 7u);
+    IRIGE_CHECK(dst_scene.node_count() == 8u);
     IRIGE_CHECK(glm::length(dst_cam.position - src_cam.position) < 1e-4f);
     IRIGE_CHECK(std::abs(dst_cam.fov_deg - 62.0f) < 1e-4f);
     IRIGE_CHECK(!dst_cam.clamp_to_terrain);
@@ -1300,31 +1361,53 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
 
     const auto* dst_pillar = dst_scene.find_node(dst_scene.sample_pillar_node_id());
     const auto* dst_child = dst_scene.find_node_by_name("PillarChild");
-    IRIGE_CHECK(dst_pillar != nullptr && dst_child != nullptr);
+    const auto* dst_player = dst_scene.find_node(dst_scene.player_node_id());
+    IRIGE_CHECK(dst_pillar != nullptr && dst_child != nullptr && dst_player != nullptr);
     IRIGE_CHECK(dst_child->parent_id == dst_pillar->id);
     IRIGE_CHECK(!dst_child->active);
     IRIGE_CHECK(std::string_view(dst_pillar->script_path) == "scripts/custom path.so");
     IRIGE_CHECK(std::abs(dst_pillar->metallic_scale - 0.45f) < 1e-4f);
     IRIGE_CHECK(!dst_pillar->cast_shadows);
+    IRIGE_CHECK(std::abs(dst_player->character.capsule_radius - 0.55f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_player->character.move_speed - 9.25f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_player->character.arm_length - 7.5f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_player->character.shoulder_offset - 0.75f) < 1e-4f);
+    IRIGE_CHECK(!dst_player->character.follow_camera);
+    IRIGE_CHECK(std::abs(dst_player->albedo_tint.x - 0.35f) < 1e-4f);
 
     // 3. Built-in default starter scene loads cleanly
     irige::scene::Scene default_scene;
     irige::scene::Camera default_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(
         project_root / "assets" / "scenes" / "default.irige", default_scene, default_cam, ser_err));
-    IRIGE_CHECK(default_scene.node_count() == 6u);
+    IRIGE_CHECK(default_scene.node_count() == 7u);
+    IRIGE_CHECK(default_scene.find_node(default_scene.player_node_id()) != nullptr);
 
-    // 4. Error handling keeps caller scene intact
+    // 4. Backwards compatibility: Stage 5 scene without CharacterBody3D loads cleanly
+    irige::scene::Scene legacy_scene;
+    irige::scene::Camera legacy_cam;
+    const char* legacy_text =
+        "[irige_scene format=1]\n"
+        "[node name=\"Root\" type=\"Root\" parent=\"\"]\n"
+        "[node name=\"MainCamera\" type=\"Camera3D\" parent=\"Root\"]\n"
+        "[node name=\"SunLight\" type=\"SunLight\" parent=\"Root\"]\n"
+        "[node name=\"Terrain\" type=\"Terrain\" parent=\"Root\"]\n";
+    IRIGE_CHECK(irige::scene::SceneSerializer::deserialize_from_string(
+        legacy_text, legacy_scene, legacy_cam, ser_err));
+    IRIGE_CHECK(legacy_scene.node_count() == 4u);
+    IRIGE_CHECK(legacy_scene.player_node_id() == irige::scene::kInvalidNodeId);
+
+    // 5. Error handling keeps caller scene intact
     IRIGE_CHECK(!irige::scene::SceneSerializer::load(
         fs::temp_directory_path(ec) / "missing_nonexistent_scene.irige", dst_scene, dst_cam, ser_err));
     IRIGE_CHECK(!ser_err.empty());
-    IRIGE_CHECK(dst_scene.node_count() == 7u);
+    IRIGE_CHECK(dst_scene.node_count() == 8u);
 
     IRIGE_CHECK(!irige::scene::SceneSerializer::deserialize_from_string(
         "[irige_scene format=99]\n[node name=\"Root\" type=\"Root\" parent=\"\"]\n",
         dst_scene, dst_cam, ser_err));
     IRIGE_CHECK(!ser_err.empty());
-    IRIGE_CHECK(dst_scene.node_count() == 7u);
+    IRIGE_CHECK(dst_scene.node_count() == 8u);
 
     fs::remove(tmp_scene, ec);
     std::cout << "[PASS] test_scene_serialization\n";
@@ -1411,6 +1494,17 @@ int test_viewport_picking() {
     hit = irige::scene::pick_scene_node(scene, swarm_ray, lookup_cb, &bounds_ctx, scene.camera_node_id());
     IRIGE_CHECK(hit.hit && hit.node_id == swarm_proxy->id);
 
+    // Tight capsule bounds picking on CharacterBody3D (Player)
+    auto* player = scene.find_node(scene.player_node_id());
+    IRIGE_CHECK(player != nullptr);
+    player->transform.position = glm::vec3{-20.0f, 3.0f, 15.0f};
+    const irige::scene::Ray player_ray{
+        glm::vec3{-20.0f, 3.9f, 22.0f},
+        glm::vec3{0.0f, 0.0f, -1.0f},
+    };
+    hit = irige::scene::pick_scene_node(scene, player_ray, lookup_cb, &bounds_ctx, scene.camera_node_id());
+    IRIGE_CHECK(hit.hit && hit.node_id == player->id);
+
     std::cout << "[PASS] test_viewport_picking\n";
     return 0;
 }
@@ -1441,7 +1535,7 @@ int test_project_manager(const std::filesystem::path& project_root) {
     irige::scene::Scene main_scene;
     irige::scene::Camera main_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(tmp_proj / reloaded.main_scene, main_scene, main_cam, err));
-    IRIGE_CHECK(main_scene.node_count() == 6u);
+    IRIGE_CHECK(main_scene.node_count() == 7u);
 
     // Recent projects deduplication + reload
     irige::editor::ProjectManager::add_recent(tmp_hist, reloaded);
@@ -1459,6 +1553,98 @@ int test_project_manager(const std::filesystem::path& project_root) {
     fs::remove_all(tmp_proj, ec);
     fs::remove(tmp_hist, ec);
     std::cout << "[PASS] test_project_manager\n";
+    return 0;
+}
+
+int test_physics_spatial_hash_and_character() {
+    IrigePhysicsWorld* world = irige_physics_create(0u);
+    IRIGE_CHECK(world != nullptr);
+    IRIGE_CHECK(irige_physics_collider_count(world) == 0u);
+
+    const IrigeTerrainParams tparams{360.0f, 48.0f, 1337u, 4u};
+    const float pillar_h = irige_terrain_sample_height(0.0f, 24.0f, &tparams);
+    const float obb_center[3]{0.0f, pillar_h + 5.0f, 24.0f};
+    const float obb_half[3]{1.5f, 5.0f, 1.5f};
+    const float obb_basis[9]{
+        1.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 1.0f,
+    };
+    IRIGE_CHECK(irige_physics_add_obb_collider(world, obb_center, obb_half, obb_basis) == 1);
+    irige_physics_rebuild_grid(world);
+    IRIGE_CHECK(irige_physics_collider_count(world) == 1u);
+
+    const float start_ground = irige_terrain_sample_height(0.0f, 32.0f, &tparams);
+    IrigeCharacterState ch{};
+    ch.position[0] = 0.0f;
+    ch.position[1] = start_ground + 3.0f;
+    ch.position[2] = 32.0f;
+    ch.floor_normal[1] = 1.0f;
+
+    IrigeCharacterInput in{};
+    in.dt = 1.0f / 60.0f;
+    in.move_speed = 7.0f;
+    in.sprint_speed = 12.0f;
+    in.jump_velocity = 8.5f;
+    in.gravity = 22.0f;
+    in.max_slope_deg = 45.0f;
+    in.capsule_radius = 0.42f;
+    in.capsule_height = 1.80f;
+    in.terrain_world_size = tparams.world_size;
+    in.terrain_max_height = tparams.max_height;
+    in.terrain_seed = tparams.seed;
+    in.terrain_octaves = tparams.octaves;
+
+    // 1. Gravity + terrain grounding with zero C++ heap allocations
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 120; ++i) {
+        irige_physics_step_character(world, &in, &ch);
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(ch.is_grounded == 1u);
+    IRIGE_CHECK(std::abs(ch.position[1] - start_ground) < 0.05f);
+
+    // 2. Jump & gravity recovery
+    in.jump_pressed = 1u;
+    irige_physics_step_character(world, &in, &ch);
+    IRIGE_CHECK(ch.velocity[1] > 5.0f);
+    IRIGE_CHECK(ch.is_grounded == 0u);
+    in.jump_pressed = 0u;
+    for (int i = 0; i < 80; ++i) {
+        irige_physics_step_character(world, &in, &ch);
+    }
+    IRIGE_CHECK(ch.is_grounded == 1u);
+
+    // 3. Sprint north into OBB collider (face at z=25.5, radius=0.42 -> must stop near z>=25.88)
+    in.move_dir_xz[0] = 0.0f;
+    in.move_dir_xz[1] = -1.0f;
+    in.sprint = 1u;
+    for (int i = 0; i < 90; ++i) {
+        irige_physics_step_character(world, &in, &ch);
+    }
+    IRIGE_CHECK(ch.position[2] < 29.0f);
+    IRIGE_CHECK(ch.position[2] >= 25.80f);
+
+    // 4. Diagonal movement slides cleanly along +X
+    in.move_dir_xz[0] = 0.7071f;
+    in.move_dir_xz[1] = -0.7071f;
+    for (int i = 0; i < 30; ++i) {
+        irige_physics_step_character(world, &in, &ch);
+    }
+    IRIGE_CHECK(ch.position[0] > 0.25f);
+
+    // 5. Spring-arm raycast clamps safely in front of OBB collider
+    const float ray_origin[3]{0.0f, pillar_h + 2.0f, 28.0f};
+    const float ray_dir[3]{0.0f, 0.0f, -1.0f};
+    const float clamped_arm = irige_physics_raycast_spring_arm(
+        world, ray_origin, ray_dir, 10.0f, 0.25f,
+        tparams.world_size, tparams.max_height, tparams.seed, tparams.octaves);
+    IRIGE_CHECK(clamped_arm > 1.5f && clamped_arm < 2.6f);
+
+    irige_physics_destroy(world);
+    std::cout << "[PASS] test_physics_spatial_hash_and_character\n";
     return 0;
 }
 
@@ -1482,8 +1668,9 @@ int main(int argc, char** argv) {
     if (test_scene_serialization(project_root) != 0) return 1;
     if (test_viewport_picking() != 0) return 1;
     if (test_project_manager(project_root) != 0) return 1;
+    if (test_physics_spatial_hash_and_character() != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 5 TESTS PASSED\n";
+    std::cout << "ALL STAGE 6 TESTS PASSED\n";
     return 0;
 }
