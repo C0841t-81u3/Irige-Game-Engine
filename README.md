@@ -84,6 +84,16 @@ Irige combines three layers where each language plays to its strengths:
 - **Godot-Style Project Manager (`src/editor/project_manager.*`, `src/main.cpp`)**:
   - Startup & runtime switcher (`Project -> Project Manager...`) supporting 1-click **Starter Project**, **Create New Project** scaffolding (`project.irige`, `scenes/main.irige`, `assets/models/`, `scripts/`), **Open Existing Project**, recent-projects persistence, and CLI flags `--project <path>` / `--skip-project-manager`.
 
+### Stage 6 Rust Spatial-Hash Physics, `CharacterBody3D` & Spring-Arm Camera
+- **Zero-Allocation Rust 2D Spatial-Hash Physics Core (`crates/irige_core/src/physics.rs`, `include/irige/c_api.h`)**:
+  - Fixed-capacity (`1024`) `IrigePhysicsWorld` stores oriented bounding boxes (`OBB`) synced lazily from active `MeshInstance` nodes inside a pre-allocated 64x64 2D spatial hash grid (`0` heap allocations on rebuild, query, or physics step).
+  - Evaluates capsule-vs-terrain elevation and central-difference surface normals (`max_slope_deg` steep-cliff blocking + sliding) combined with iterative capsule-vs-OBB `move_and_slide`, gravity, and coyote-time jumping.
+  - Provides `irige_physics_raycast_spring_arm` across both terrain heightfields and spatial-hash OBB colliders so third-person follow cameras smoothly snap in front of geometry without clipping underground or inside obstacles.
+- **Godot-Style `CharacterBody3D` & Third-Person Play Controller (`src/scene/`, `src/editor/`)**:
+  - First-class `NodeType::CharacterBody3D` node type serialized in `.irige` scenes (100% backwards-compatible with Stage 5 scenes), pickable in the 3D Viewport, editable via `ImGuizmo` in Edit Mode, and rendered via `MeshLibrary` submesh `0` in both directional shadow and PBR color passes using transient `LinearArena` staging.
+  - Pressing **Play** engages camera-relative `WASD` movement (`Shift` sprint, `Space` jump, `RMB` third-person orbit, `Wheel` arm zoom), collision-aware spring-arm smoothing, and lossless **Play -> Stop** state restoration (`0` C++ / Rust / ImGui per-frame heap allocations).
+  - Exposes `get_character_grounded` and `apply_character_impulse` on `IrigeEngineAPI` (`include/irige/script_api.h`) for Rust and C++20 native scripts.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -139,19 +149,21 @@ Optional flags:
 4. Click **Reload Scripts** in the toolbar to immediately hot-swap the updated native library.
 
 ## Editor Controls
-- `Right-Click + Drag` (inside **3D Viewport**) — Look / orbit camera & unlock `W A S D` + `E / Q` fly navigation (`Shift` to sprint)
-- `Left-Click` (inside **3D Viewport**) — Pick 3D node / interact with `ImGuizmo` handles
-- `W` / `E` / `R` (when RMB is not held) — Switch Gizmo mode (`Move` / `Rotate` / `Scale`)
-- `F` (when Viewport focused) — Smoothly frame camera on selected node
-- `Scroll` (over **3D Viewport**) — Adjust camera FOV
-- `Left / Right Arrow` (while Viewport fly active) — Rotate sun azimuth
+- `Right-Click + Drag` (inside **3D Viewport**) — Free-fly look (`Stopped`) or third-person spring-arm orbit (`Playing`)
+- `W A S D` + `E / Q` (`Stopped` + RMB) — Fly navigation (`Shift` to sprint)
+- `W A S D` + `Space` + `Shift` (`Playing` with active `CharacterBody3D`) — Third-person move, jump, and sprint relative to camera yaw
+- `Left-Click` (inside **3D Viewport**, `Stopped`) — Pick 3D node / interact with `ImGuizmo` handles
+- `W` / `E` / `R` (`Stopped`, when RMB is not held) — Switch Gizmo mode (`Move` / `Rotate` / `Scale`)
+- `F` (`Stopped`, when Viewport focused) — Smoothly frame camera on selected node
+- `Scroll` (over **3D Viewport**) — Adjust camera FOV (`Stopped`) or spring-arm length (`Playing`)
+- `Left / Right Arrow` (`Stopped`, while Viewport fly active) — Rotate sun azimuth
 - `Ctrl + S` / `Ctrl + O` — Save / Open `.irige` scene
 - `F1` — Toggle wireframe / shaded rendering
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 6:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
-- **Stage 7:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 7:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
+- **Stage 8:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
