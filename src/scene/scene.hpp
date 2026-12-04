@@ -36,6 +36,7 @@ struct Transform {
     glm::vec3 scale{1.0f, 1.0f, 1.0f};
 
     [[nodiscard]] glm::mat4 matrix() const noexcept;
+    [[nodiscard]] static Transform from_matrix(const glm::mat4& m) noexcept;
 };
 
 struct SceneNode {
@@ -111,7 +112,9 @@ class Scene {
 public:
     Scene() noexcept { reset_default(); }
 
+    void clear_empty(rhi::QualityPreset initial_quality = rhi::QualityPreset::Medium) noexcept;
     void reset_default(rhi::QualityPreset initial_quality = rhi::QualityPreset::Medium) noexcept;
+    void resolve_role_ids() noexcept;
 
     NodeId add_node(std::string_view name, NodeType type = NodeType::Empty, NodeId parent_id = kInvalidNodeId) noexcept;
     bool remove_node(NodeId id) noexcept;

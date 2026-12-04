@@ -45,6 +45,54 @@ glm::mat4 Transform::matrix() const noexcept {
     return m;
 }
 
+Transform Transform::from_matrix(const glm::mat4& m) noexcept {
+    Transform out{};
+    out.position = glm::vec3(m[3]);
+
+    glm::vec3 c0{m[0]};
+    glm::vec3 c1{m[1]};
+    glm::vec3 c2{m[2]};
+    float sx = glm::length(c0);
+    float sy = glm::length(c1);
+    float sz = glm::length(c2);
+
+    constexpr float kMinScale = 1e-5f;
+    if (sx < kMinScale) {
+        sx = kMinScale;
+    }
+    if (sy < kMinScale) {
+        sy = kMinScale;
+    }
+    if (sz < kMinScale) {
+        sz = kMinScale;
+    }
+
+    if (glm::dot(glm::cross(c0, c1), c2) < 0.0f) {
+        sx = -sx;
+        c0 = -c0;
+    }
+
+    out.scale = glm::vec3{sx, sy, sz};
+    const glm::vec3 r0 = c0 / std::abs(sx);
+    const glm::vec3 r1 = c1 / sy;
+    const glm::vec3 r2 = c2 / sz;
+
+    // Exact inverse of intrinsic YXZ Euler rotation matrix: Ry(y) * Rx(x) * Rz(z)
+    const float rx = std::asin(std::clamp(-r2.y, -1.0f, 1.0f));
+    const float cos_x = std::cos(rx);
+    float ry = 0.0f;
+    float rz = 0.0f;
+    if (std::abs(cos_x) > 1e-4f) {
+        ry = std::atan2(r2.x, r2.z);
+        rz = std::atan2(r0.y, r1.y);
+    } else {
+        rz = 0.0f;
+        ry = std::atan2(-r0.z, r0.x);
+    }
+    out.rotation_deg = glm::degrees(glm::vec3{rx, ry, rz});
+    return out;
+}
+
 glm::vec3 SunSettings::direction() const noexcept {
     const float elev_rad = glm::radians(std::clamp(elevation_deg, -89.0f, 89.0f));
     const float cos_elev = std::cos(elev_rad);
@@ -67,16 +115,58 @@ void Scene::set_node_asset(SceneNode& node, std::string_view path) noexcept {
     copy_cstr(node.asset_path, kMaxScriptPathLen, path);
 }
 
-void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
+void Scene::clear_empty(rhi::QualityPreset initial_quality) noexcept {
     count_ = 0;
     next_id_ = 1;
     nodes_ = {};
+    root_id_ = kInvalidNodeId;
+    camera_node_id_ = kInvalidNodeId;
+    sun_node_id_ = kInvalidNodeId;
+    terrain_node_id_ = kInvalidNodeId;
+    swarm_node_id_ = kInvalidNodeId;
+    sample_pillar_node_id_ = kInvalidNodeId;
     sun_ = {};
     terrain_ = {};
     terrain_.quality = initial_quality;
     swarm_ = {};
+}
 
+void Scene::resolve_role_ids() noexcept {
     root_id_ = kInvalidNodeId;
+    camera_node_id_ = kInvalidNodeId;
+    sun_node_id_ = kInvalidNodeId;
+    terrain_node_id_ = kInvalidNodeId;
+    swarm_node_id_ = kInvalidNodeId;
+    sample_pillar_node_id_ = kInvalidNodeId;
+
+    for (std::size_t i = 0; i < count_; ++i) {
+        const SceneNode& n = nodes_[i];
+        const std::string_view name(n.name);
+        if (n.type == NodeType::Root && root_id_ == kInvalidNodeId) {
+            root_id_ = n.id;
+        } else if (n.type == NodeType::Camera &&
+                   (camera_node_id_ == kInvalidNodeId || name == "MainCamera")) {
+            camera_node_id_ = n.id;
+        } else if (n.type == NodeType::DirectionalLight &&
+                   (sun_node_id_ == kInvalidNodeId || name == "SunLight")) {
+            sun_node_id_ = n.id;
+        } else if (n.type == NodeType::Terrain &&
+                   (terrain_node_id_ == kInvalidNodeId || name == "Terrain")) {
+            terrain_node_id_ = n.id;
+        } else if (n.type == NodeType::EntitySwarm &&
+                   (swarm_node_id_ == kInvalidNodeId || name == "EntitySwarm")) {
+            swarm_node_id_ = n.id;
+        } else if (n.type == NodeType::MeshInstance &&
+                   sample_pillar_node_id_ == kInvalidNodeId &&
+                   name == "SamplePillar") {
+            sample_pillar_node_id_ = n.id;
+        }
+    }
+}
+
+void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
+    clear_empty(initial_quality);
+
     root_id_ = add_node("Root", NodeType::Root, kInvalidNodeId);
     camera_node_id_ = add_node("MainCamera", NodeType::Camera, root_id_);
     if (SceneNode* cam = find_node(camera_node_id_)) {
@@ -125,6 +215,9 @@ NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) n
     node.active = true;
     node.script_enabled = true;
     set_node_name(node, name.empty() ? "Node3D" : name);
+    if (type == NodeType::Root) {
+        root_id_ = node.id;
+    }
     return node.id;
 }
 

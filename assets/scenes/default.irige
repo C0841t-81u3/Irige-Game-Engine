@@ -1,0 +1,82 @@
+[irige_scene format=1]
+
+[camera]
+position = 0.0, 38.0, 90.0
+yaw_deg = -90.0
+pitch_deg = -18.0
+fov_deg = 55.0
+move_speed = 28.0
+clamp_to_terrain = true
+
+[sun]
+azimuth_rad = 0.55
+elevation_deg = 24.0
+intensity = 3.2
+color = 1.0, 0.766, 0.547
+fog_density = 0.0042
+cast_shadows = true
+shadow_resolution = 2048
+shadow_radius = 120.0
+shadow_bias = 0.0015
+
+[terrain]
+quality = Medium
+world_size = 360.0
+max_height = 48.0
+seed = 1337
+octaves = 4
+
+[swarm]
+entity_count = 10000
+frustum_culling = true
+sim_speed = 1.0
+spawn_seed = 2026
+
+[node name="Root" type="Root" parent=""]
+active = true
+position = 0.0, 0.0, 0.0
+rotation_deg = 0.0, 0.0, 0.0
+scale = 1.0, 1.0, 1.0
+script_enabled = true
+
+[node name="MainCamera" type="Camera3D" parent="Root"]
+active = true
+position = 0.0, 38.0, 90.0
+rotation_deg = -18.0, -90.0, 0.0
+scale = 1.0, 1.0, 1.0
+script_enabled = true
+script_path = "scripts/cpp_camera_bob"
+
+[node name="SunLight" type="SunLight" parent="Root"]
+active = true
+position = 0.0, 60.0, 0.0
+rotation_deg = -24.0, 31.5127, 0.0
+scale = 1.0, 1.0, 1.0
+script_enabled = true
+script_path = "scripts/rust_day_cycle"
+
+[node name="Terrain" type="Terrain" parent="Root"]
+active = true
+position = 0.0, 0.0, 0.0
+rotation_deg = 0.0, 0.0, 0.0
+scale = 1.0, 1.0, 1.0
+script_enabled = true
+
+[node name="EntitySwarm" type="EntitySwarm" parent="Root"]
+active = true
+position = 0.0, 0.0, 0.0
+rotation_deg = 0.0, 0.0, 0.0
+scale = 1.0, 1.0, 1.0
+script_enabled = true
+
+[node name="SamplePillar" type="MeshInstance" parent="Root"]
+active = true
+position = 0.0, 5.56388, 24.0
+rotation_deg = 0.0, 0.0, 0.0
+scale = 3.5, 3.5, 3.5
+script_enabled = true
+asset_path = "assets/models/sample_pillar.glb"
+albedo_tint = 1.0, 1.0, 1.0
+metallic_scale = 1.0
+roughness_scale = 1.0
+cast_shadows = true
