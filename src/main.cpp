@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -10,6 +11,7 @@
 #include "core/arena.hpp"
 #include "core/timer.hpp"
 #include "editor/editor_app.hpp"
+#include "editor/project_manager.hpp"
 #include "irige/c_api.h"
 #include "rhi/renderer.hpp"
 
@@ -95,6 +97,24 @@ std::uint64_t parse_max_frames_arg(int argc, char** argv) {
     return 0;
 }
 
+bool has_flag_arg(int argc, char** argv, std::string_view flag) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == flag) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string parse_project_arg(int argc, char** argv) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i]) == "--project") {
+            return std::string(argv[i + 1]);
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -151,9 +171,40 @@ int main(int argc, char** argv) {
 
     const irige::rhi::QualityPreset quality = parse_quality_arg(argc, argv);
     const std::uint64_t max_frames = parse_max_frames_arg(argc, argv);
+    const bool skip_project_manager = has_flag_arg(argc, argv, "--skip-project-manager") || (max_frames > 0);
+    const std::string project_arg = parse_project_arg(argc, argv);
+
+    std::optional<irige::editor::ProjectManifest> selected_project;
+    if (!project_arg.empty()) {
+        irige::editor::ProjectManifest loaded{};
+        std::string proj_err;
+        if (!irige::editor::ProjectManager::load_manifest(project_arg, loaded, proj_err)) {
+            std::cerr << "[ProjectManager] " << proj_err << "\n";
+            renderer.reset();
+            glfwDestroyWindow(window);
+            glfwTerminate();
+            return 1;
+        }
+        irige::editor::ProjectManager::add_recent(
+            irige::editor::ProjectManager::default_recent_file_path(), loaded);
+        selected_project = std::move(loaded);
+    } else if (skip_project_manager) {
+        selected_project = irige::editor::ProjectManager::starter_project(project_root);
+    } else {
+        selected_project = irige::editor::run_startup_project_manager(
+            window, renderer.get(), project_root, exe_dir);
+        if (!selected_project.has_value()) {
+            renderer.reset();
+            glfwDestroyWindow(window);
+            glfwTerminate();
+            return 0;
+        }
+    }
 
     irige::editor::EditorApp editor;
-    if (!editor.init(window, renderer.get(), quality, exe_dir, project_root)) {
+    const irige::editor::ProjectManifest* proj_ptr =
+        selected_project.has_value() ? &(*selected_project) : nullptr;
+    if (!editor.init(window, renderer.get(), quality, exe_dir, project_root, true, proj_ptr)) {
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;

@@ -4,12 +4,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "assets/gltf_importer.hpp"
 #include "core/arena.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
+#include "editor/project_manager.hpp"
 #include "irige/c_api.h"
 #include "irige/script_api.h"
 #include "rhi/framebuffer.hpp"
@@ -19,6 +21,7 @@
 #include "rhi/renderer.hpp"
 #include "rhi/shadow_pass.hpp"
 #include "scene/camera.hpp"
+#include "scene/picking.hpp"
 #include "scene/scene.hpp"
 #include "scripting/native_script_host.hpp"
 
@@ -32,6 +35,12 @@ enum class SimulationState : std::uint8_t {
     Paused,
 };
 
+enum class GizmoOperation : std::uint8_t {
+    Translate = 0,
+    Rotate,
+    Scale,
+};
+
 struct CachedAssetEntry {
     char name[128]{};
     char full_path[1024]{};
@@ -39,10 +48,12 @@ struct CachedAssetEntry {
     bool is_directory{false};
     bool is_script_library{false};
     bool is_model_asset{false};
+    bool is_scene_file{false};
 };
 
-/// Godot-inspired Stage 2 Editor hosting the docked workspace, 3D FBO viewport,
-/// scene inspector, asset browser, output console, and hot-reloadable native scripts.
+/// Godot-inspired Editor hosting the docked workspace, 3D FBO viewport,
+/// ImGuizmo transform manipulation, click-to-pick raycasting, `.irige` serialization,
+/// Project Manager switching, and hot-reloadable native scripts.
 class EditorApp {
 public:
     EditorApp() = default;
@@ -56,8 +67,10 @@ public:
         rhi::IRenderer* renderer,
         rhi::QualityPreset initial_quality,
         const std::filesystem::path& exe_dir,
-        const std::filesystem::path& project_root,
-        bool persist_layout = true);
+        const std::filesystem::path& engine_root,
+        bool persist_layout = true,
+        const ProjectManifest* initial_project = nullptr,
+        const std::filesystem::path& history_file = ProjectManager::default_recent_file_path());
 
     void shutdown() noexcept;
 
@@ -70,7 +83,30 @@ public:
     void set_wireframe(bool enabled) noexcept;
     void respawn_swarm();
 
+    // Stage 5: Scene management, project switching, gizmos, and viewport picking
+    bool new_scene();
+    bool save_scene(const std::filesystem::path& path);
+    bool load_scene(const std::filesystem::path& path);
+    bool switch_project(const ProjectManifest& project);
+    void frame_selected_node() noexcept;
+
+    void set_gizmo_operation(GizmoOperation op) noexcept { gizmo_op_ = op; }
+    [[nodiscard]] GizmoOperation gizmo_operation() const noexcept { return gizmo_op_; }
+    void set_gizmo_world_space(bool world) noexcept { gizmo_world_space_ = world; }
+    [[nodiscard]] bool gizmo_world_space() const noexcept { return gizmo_world_space_; }
+    void set_gizmo_snap(bool snap) noexcept { gizmo_snap_ = snap; }
+    [[nodiscard]] bool gizmo_snap() const noexcept { return gizmo_snap_; }
+
+    [[nodiscard]] scene::LocalBounds lookup_node_bounds(const scene::SceneNode& node) const noexcept;
+    [[nodiscard]] scene::NodeId pick_viewport_point(
+        glm::vec2 point_px,
+        glm::vec2 rect_min_px,
+        glm::vec2 rect_size_px) const noexcept;
+
     [[nodiscard]] bool is_wireframe() const noexcept { return wireframe_; }
+    [[nodiscard]] bool scene_dirty() const noexcept { return scene_dirty_; }
+    [[nodiscard]] const std::filesystem::path& current_scene_path() const noexcept { return current_scene_path_; }
+    [[nodiscard]] const ProjectManifest& active_project() const noexcept { return active_project_; }
     [[nodiscard]] scene::Scene& scene() noexcept { return scene_; }
     [[nodiscard]] const scene::Scene& scene() const noexcept { return scene_; }
     [[nodiscard]] scene::Camera& camera() noexcept { return camera_; }
@@ -92,22 +128,33 @@ public:
 
 private:
     void build_default_dock_layout(unsigned int dockspace_id, float width, float height);
+    void draw_main_menu_bar();
     void draw_dockspace();
     void draw_top_toolbar(const core::LinearArena& frame_arena, const core::FrameTimer& timer);
     void draw_scene_tree_panel();
     void draw_scene_tree_node(const scene::SceneNode& node);
     void draw_inspector_panel();
-    void draw_viewport_panel_and_render(core::LinearArena& frame_arena, core::FrameTimer& timer);
+    void draw_viewport_panel_and_render(core::LinearArena& frame_arena, core::FrameTimer& timer, double frame_dt);
     void draw_asset_browser_panel();
     void draw_output_console_panel();
+    void draw_scene_file_modals();
 
     void step_simulation(core::FrameTimer& timer, bool allow_camera_controls);
-    void regenerate_terrain();
+    void regenerate_terrain(bool ground_sample_pillar = false);
+    void rebuild_scene_gpu_and_ecs();
     void refresh_asset_browser();
+    void refresh_scene_modal_files();
+    void open_scene_dialog();
+    void save_scene_current_or_prompt();
     void attach_default_example_scripts();
     bool assign_node_model(scene::SceneNode& node, std::string_view raw_path);
     void spawn_or_assign_model_from_browser(std::string_view raw_path);
+    void mark_scene_dirty() noexcept;
+    void clear_scene_dirty() noexcept;
+    void update_window_title() noexcept;
     void log_message(IrigeLogLevel level, const char* msg) noexcept;
+
+    static scene::LocalBounds lookup_bounds_cb(const scene::SceneNode& node, void* user_data) noexcept;
 
     static void api_log(void* ctx, IrigeLogLevel level, const char* message);
     static IrigeNodeId api_find_node(void* ctx, const char* name);
@@ -123,8 +170,13 @@ private:
     bool imgui_initialized_{false};
 
     std::filesystem::path exe_dir_{};
+    std::filesystem::path engine_root_{};
     std::filesystem::path project_root_{};
     std::filesystem::path browser_dir_{};
+    std::filesystem::path current_scene_path_{};
+    ProjectManifest active_project_{};
+    ProjectManager project_manager_{};
+    bool project_manager_open_{false};
     std::string ini_path_{};
     bool ini_existed_on_startup_{false};
     bool layout_initialized_{false};
@@ -134,7 +186,9 @@ private:
     scene::NodeId selected_node_id_{scene::kInvalidNodeId};
     scene::SceneSnapshot play_snapshot_{};
     bool has_play_snapshot_{false};
+    bool scene_dirty_{false};
     std::uint32_t added_node_counter_{1};
+    char last_window_title_[256]{};
 
     static constexpr std::size_t kMaxModelAssets = 32;
     struct CachedModelAsset {
@@ -162,9 +216,36 @@ private:
     SimulationState sim_state_{SimulationState::Stopped};
     bool wireframe_{false};
     bool prev_f1_{false};
+    bool prev_ctrl_s_{false};
+    bool prev_ctrl_o_{false};
     bool terrain_dirty_{false};
     bool viewport_looking_{false};
+    bool lmb_press_in_viewport_{false};
+    float lmb_press_x_{0.0f};
+    float lmb_press_y_{0.0f};
     double elapsed_time_{0.0};
+
+    // Gizmo state
+    GizmoOperation gizmo_op_{GizmoOperation::Translate};
+    bool gizmo_world_space_{false};
+    bool gizmo_snap_{false};
+
+    // Smooth camera focus interpolation (F hotkey)
+    bool focus_anim_active_{false};
+    float focus_elapsed_{0.0f};
+    glm::vec3 focus_start_pos_{0.0f};
+    glm::vec3 focus_target_pos_{0.0f};
+    float focus_start_yaw_{0.0f};
+    float focus_target_yaw_{0.0f};
+    float focus_start_pitch_{0.0f};
+    float focus_target_pitch_{0.0f};
+
+    // Scene open / save modal state (zero heap alloc during steady frames)
+    bool request_open_scene_modal_{false};
+    bool request_save_scene_modal_{false};
+    char scene_modal_path_[512]{"scenes/untitled.irige"};
+    char scene_modal_error_[256]{};
+    std::vector<std::string> modal_scene_files_{};
 
     // Cached Asset Browser directory entries (updated only on navigation/refresh, never per-frame)
     char browser_dir_display_[1024]{};

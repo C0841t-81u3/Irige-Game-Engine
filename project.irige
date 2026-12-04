@@ -1,0 +1,5 @@
+[irige_project format=1]
+name = Irige Starter Project
+version = 0.1.0
+main_scene = assets/scenes/default.irige
+assets_dir = assets

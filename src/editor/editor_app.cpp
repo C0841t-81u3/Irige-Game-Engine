@@ -10,13 +10,16 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <ImGuizmo.h>
 
 #include "editor/theme.hpp"
 #include "irige/c_api.h"
+#include "scene/scene_serializer.hpp"
 #include "world/terrain.hpp"
 
 namespace irige::editor {
@@ -45,6 +48,10 @@ bool is_shared_library_ext(const std::filesystem::path& p) {
 bool is_model_file_ext(const std::filesystem::path& p) {
     const std::string ext = p.extension().string();
     return ext == ".glb" || ext == ".gltf";
+}
+
+bool is_scene_file_ext(const std::filesystem::path& p) {
+    return p.extension().string() == ".irige" && p.filename() != "project.irige";
 }
 
 bool is_core_scene_node(const scene::Scene& scene, scene::NodeId id) noexcept {
@@ -80,20 +87,28 @@ float sample_scene_terrain_height(const scene::Scene& scene, float x, float z) n
 std::string resolve_asset_file(
     const std::filesystem::path& exe_dir,
     const std::filesystem::path& project_root,
+    const std::filesystem::path& engine_root,
     std::string_view raw_path) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path direct(raw_path);
+    if (direct.is_absolute() && fs::exists(direct, ec)) {
+        return direct.string();
+    }
+    const fs::path p_proj = project_root / direct;
+    if (!project_root.empty() && fs::exists(p_proj, ec)) {
+        return p_proj.string();
+    }
     if (fs::exists(direct, ec)) {
         return direct.string();
     }
-    const fs::path p1 = exe_dir / direct;
-    if (fs::exists(p1, ec)) {
-        return p1.string();
+    const fs::path p_exe = exe_dir / direct;
+    if (!exe_dir.empty() && fs::exists(p_exe, ec)) {
+        return p_exe.string();
     }
-    const fs::path p2 = project_root / direct;
-    if (fs::exists(p2, ec)) {
-        return p2.string();
+    const fs::path p_eng = engine_root / direct;
+    if (!engine_root.empty() && fs::exists(p_eng, ec)) {
+        return p_eng.string();
     }
     return direct.string();
 }
@@ -145,13 +160,20 @@ bool EditorApp::init(
     rhi::IRenderer* renderer,
     rhi::QualityPreset initial_quality,
     const std::filesystem::path& exe_dir,
-    const std::filesystem::path& project_root,
-    bool persist_layout) {
+    const std::filesystem::path& engine_root,
+    bool persist_layout,
+    const ProjectManifest* initial_project,
+    const std::filesystem::path& history_file) {
     window_ = window;
     renderer_ = renderer;
     exe_dir_ = exe_dir;
-    project_root_ = project_root;
-    browser_dir_ = project_root;
+    engine_root_ = engine_root;
+    active_project_ = (initial_project && !initial_project->root_dir.empty())
+        ? *initial_project
+        : ProjectManager::starter_project(engine_root_);
+    project_root_ = active_project_.root_dir;
+    browser_dir_ = project_root_;
+    project_manager_.configure(engine_root_, exe_dir_, history_file);
 
     if (!window_ || !renderer_) {
         return false;
@@ -166,44 +188,36 @@ bool EditorApp::init(
         return false;
     }
 
-    regenerate_terrain();
-
     if (!mesh_library_.create()) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to create static mesh megabuffer");
         return false;
     }
 
-    const std::string inst_vert = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_instanced.vert");
-    const std::string inst_frag = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_instanced.frag");
+    const std::string inst_vert = resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/pbr_instanced.vert");
+    const std::string inst_frag = resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/pbr_instanced.frag");
     if (!instanced_pass_.init(inst_vert, inst_frag)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize GPU indirect instanced pass");
         return false;
     }
 
     const rhi::ShadowShaderPaths shadow_paths{
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_terrain.vert"),
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_terrain.frag"),
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_instanced.vert"),
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_instanced.frag"),
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_mesh.vert"),
-        resolve_asset_file(exe_dir_, project_root_, "shaders/shadow_mesh.frag"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_terrain.vert"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_terrain.frag"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_instanced.vert"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_instanced.frag"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_mesh.vert"),
+        resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_mesh.frag"),
     };
     if (!shadow_pass_.init(shadow_paths, static_cast<int>(scene_.sun().shadow_resolution))) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize directional shadow pass");
         return false;
     }
 
-    const std::string mesh_vert = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_mesh.vert");
-    const std::string mesh_frag = resolve_asset_file(exe_dir_, project_root_, "shaders/pbr_mesh.frag");
+    const std::string mesh_vert = resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/pbr_mesh.vert");
+    const std::string mesh_frag = resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/pbr_mesh.frag");
     if (!mesh_pass_.init(mesh_vert, mesh_frag)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize glTF PBR mesh pass");
         return false;
-    }
-
-    if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
-        pillar->transform.position.y = sample_scene_terrain_height(
-            scene_, pillar->transform.position.x, pillar->transform.position.z);
-        assign_node_model(*pillar, pillar->asset_path);
     }
 
     ecs_world_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
@@ -212,7 +226,6 @@ bool EditorApp::init(
         log_message(IRIGE_LOG_ERROR, "[ECS] Failed to allocate Rust SoA ECS worlds");
         return false;
     }
-    respawn_swarm();
 
     const IrigeEngineAPI engine_api{
         this,
@@ -226,14 +239,39 @@ bool EditorApp::init(
         &EditorApp::api_spawn_swarm,
     };
     script_host_.init(engine_api, exe_dir_);
-    attach_default_example_scripts();
+
+    std::error_code ec;
+    bool loaded_project_scene = false;
+    if (initial_project != nullptr && !active_project_.main_scene.empty()) {
+        const std::filesystem::path candidate = project_root_ / active_project_.main_scene;
+        const std::string resolved_scene = resolve_asset_file(
+            exe_dir_, project_root_, engine_root_, active_project_.main_scene);
+        const std::filesystem::path scene_to_load = std::filesystem::exists(candidate, ec)
+            ? candidate
+            : std::filesystem::path(resolved_scene);
+        if (std::filesystem::exists(scene_to_load, ec)) {
+            loaded_project_scene = load_scene(scene_to_load);
+        }
+    }
+
+    if (!loaded_project_scene) {
+        regenerate_terrain(true);
+        if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
+            pillar->transform.position.y = sample_scene_terrain_height(
+                scene_, pillar->transform.position.x, pillar->transform.position.z);
+            assign_node_model(*pillar, pillar->asset_path);
+        }
+        respawn_swarm();
+        attach_default_example_scripts();
+        current_scene_path_.clear();
+        clear_scene_dirty();
+    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
-    std::error_code ec;
     if (persist_layout) {
         const auto tmp = std::filesystem::temp_directory_path(ec);
         const std::filesystem::path ini_file = (ec ? exe_dir_ : tmp) / "irige_editor_layout.ini";
@@ -265,6 +303,7 @@ bool EditorApp::init(
     imgui_initialized_ = true;
 
     refresh_asset_browser();
+    update_window_title();
 
     const IrigeEngineProbe probe = irige_core_probe();
     const auto& dev = renderer_->device_info();
@@ -275,7 +314,7 @@ bool EditorApp::init(
     log_message(IRIGE_LOG_INFO, buf);
     std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
     log_message(IRIGE_LOG_INFO, buf);
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 4 workspace ready (PCF Directional Shadows + glTF 2.0 PBR Importer).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 5 workspace ready (ImGuizmo + Picking + .irige Scenes + Project Manager).");
     return true;
 }
 
@@ -466,7 +505,7 @@ bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_p
     }
 
     scene::Scene::set_node_asset(node, raw_path);
-    const std::string resolved = resolve_asset_file(exe_dir_, project_root_, raw_path);
+    const std::string resolved = resolve_asset_file(exe_dir_, project_root_, engine_root_, raw_path);
 
     for (std::size_t i = 0; i < kMaxModelAssets; ++i) {
         if (model_cache_[i].loaded &&
@@ -521,7 +560,9 @@ bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_p
 void EditorApp::spawn_or_assign_model_from_browser(std::string_view raw_path) {
     if (scene::SceneNode* sel = scene_.find_node(selected_node_id_);
         sel && sel->type == scene::NodeType::MeshInstance) {
-        assign_node_model(*sel, raw_path);
+        if (assign_node_model(*sel, raw_path)) {
+            mark_scene_dirty();
+        }
         return;
     }
 
@@ -553,10 +594,11 @@ void EditorApp::spawn_or_assign_model_from_browser(std::string_view raw_path) {
         node->transform.scale = glm::vec3{2.5f, 2.5f, 2.5f};
         assign_node_model(*node, raw_path);
         selected_node_id_ = created;
+        mark_scene_dirty();
     }
 }
 
-void EditorApp::regenerate_terrain() {
+void EditorApp::regenerate_terrain(bool ground_sample_pillar) {
     const auto& ts = scene_.terrain();
     world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
     cfg.world_size = ts.world_size;
@@ -570,9 +612,11 @@ void EditorApp::regenerate_terrain() {
     if (ecs_world_) {
         irige_ecs_step(ecs_world_, 0.0f, ts.world_size * 0.45f, 0.0f, ts.world_size, ts.max_height, ts.seed);
     }
-    if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
-        pillar->transform.position.y = sample_scene_terrain_height(
-            scene_, pillar->transform.position.x, pillar->transform.position.z);
+    if (ground_sample_pillar) {
+        if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
+            pillar->transform.position.y = sample_scene_terrain_height(
+                scene_, pillar->transform.position.x, pillar->transform.position.z);
+        }
     }
 
     char msg[192];
@@ -583,6 +627,349 @@ void EditorApp::regenerate_terrain() {
                   renderer_->triangle_count(),
                   static_cast<double>(renderer_->vram_bytes()) / (1024.0 * 1024.0));
     log_message(IRIGE_LOG_INFO, msg);
+}
+
+void EditorApp::rebuild_scene_gpu_and_ecs() {
+    regenerate_terrain(false);
+    respawn_swarm();
+
+    for (scene::SceneNode& node : scene_.nodes()) {
+        node.model_cache_idx = -1;
+        if (node.type == scene::NodeType::MeshInstance && node.asset_path[0] != '\0') {
+            assign_node_model(node, node.asset_path);
+        }
+    }
+
+    script_host_.stop_all();
+    script_host_.prune_missing_nodes(scene_);
+    for (const scene::SceneNode& node : scene_.nodes()) {
+        if (node.script_path[0] != '\0') {
+            script_host_.sync_node(node.id, node.script_path, node.script_enabled, false, node.active);
+        }
+    }
+
+    shadow_pass_.resize(static_cast<int>(scene_.sun().shadow_resolution));
+    scene_.sync_from_sun_to_node();
+    focus_anim_active_ = false;
+}
+
+void EditorApp::update_window_title() noexcept {
+    if (!window_) {
+        return;
+    }
+    std::string scene_label = "Untitled.irige";
+    if (!current_scene_path_.empty()) {
+        scene_label = current_scene_path_.filename().string();
+    }
+    char title_buf[256];
+    std::snprintf(title_buf, sizeof(title_buf), "Irige Game Engine | %s - %s%s",
+                  active_project_.name.empty() ? "Project" : active_project_.name.c_str(),
+                  scene_label.c_str(),
+                  scene_dirty_ ? "*" : "");
+    if (std::strcmp(title_buf, last_window_title_) != 0) {
+        copy_cstr(last_window_title_, sizeof(last_window_title_), title_buf);
+        glfwSetWindowTitle(window_, last_window_title_);
+    }
+}
+
+void EditorApp::mark_scene_dirty() noexcept {
+    if (!scene_dirty_) {
+        scene_dirty_ = true;
+        update_window_title();
+    }
+}
+
+void EditorApp::clear_scene_dirty() noexcept {
+    if (scene_dirty_) {
+        scene_dirty_ = false;
+    }
+    update_window_title();
+}
+
+bool EditorApp::new_scene() {
+    if (sim_state_ != SimulationState::Stopped) {
+        stop_play_mode();
+    }
+    has_play_snapshot_ = false;
+    scene_.reset_default(scene_.terrain().quality);
+    scene_.sync_to_camera(camera_);
+    if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
+        pillar->transform.position.y = sample_scene_terrain_height(
+            scene_, pillar->transform.position.x, pillar->transform.position.z);
+    }
+    rebuild_scene_gpu_and_ecs();
+    attach_default_example_scripts();
+    selected_node_id_ = (scene_.sample_pillar_node_id() != scene::kInvalidNodeId)
+        ? scene_.sample_pillar_node_id()
+        : scene_.terrain_node_id();
+    current_scene_path_.clear();
+    clear_scene_dirty();
+    log_message(IRIGE_LOG_INFO, "[Scene] Created new default scene");
+    return true;
+}
+
+bool EditorApp::save_scene(const std::filesystem::path& path) {
+    if (path.empty()) {
+        log_message(IRIGE_LOG_ERROR, "[Scene] Cannot save to empty scene path");
+        return false;
+    }
+    namespace fs = std::filesystem;
+    const fs::path resolved = path.is_absolute() ? path : (project_root_ / path);
+    scene_.sync_from_camera(camera_);
+
+    std::string err;
+    if (!scene::SceneSerializer::save(resolved, scene_, camera_, err)) {
+        char buf[384];
+        std::snprintf(buf, sizeof(buf), "[Scene] Save failed: %s", err.c_str());
+        log_message(IRIGE_LOG_ERROR, buf);
+        return false;
+    }
+
+    current_scene_path_ = resolved;
+    clear_scene_dirty();
+    refresh_asset_browser();
+
+    char buf[384];
+    std::snprintf(buf, sizeof(buf), "[Scene] Saved '%s'", resolved.string().c_str());
+    log_message(IRIGE_LOG_INFO, buf);
+    return true;
+}
+
+bool EditorApp::load_scene(const std::filesystem::path& path) {
+    if (path.empty()) {
+        log_message(IRIGE_LOG_ERROR, "[Scene] Empty scene load path");
+        return false;
+    }
+    if (sim_state_ != SimulationState::Stopped) {
+        stop_play_mode();
+    }
+    has_play_snapshot_ = false;
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path resolved = path;
+    if (!resolved.is_absolute()) {
+        const std::string found = resolve_asset_file(
+            exe_dir_, project_root_, engine_root_, path.string());
+        if (fs::exists(found, ec)) {
+            resolved = fs::path(found);
+        } else {
+            resolved = project_root_ / path;
+        }
+    }
+
+    scene::Scene loaded_scene;
+    scene::Camera loaded_cam = camera_;
+    std::string err;
+    if (!scene::SceneSerializer::load(resolved, loaded_scene, loaded_cam, err)) {
+        char buf[384];
+        std::snprintf(buf, sizeof(buf), "[Scene] Load failed: %s", err.c_str());
+        log_message(IRIGE_LOG_ERROR, buf);
+        return false;
+    }
+
+    scene_ = loaded_scene;
+    camera_ = loaded_cam;
+    rebuild_scene_gpu_and_ecs();
+
+    if (scene_.sample_pillar_node_id() != scene::kInvalidNodeId) {
+        selected_node_id_ = scene_.sample_pillar_node_id();
+    } else if (scene_.terrain_node_id() != scene::kInvalidNodeId) {
+        selected_node_id_ = scene_.terrain_node_id();
+    } else {
+        selected_node_id_ = scene_.root_id();
+    }
+
+    current_scene_path_ = resolved;
+    clear_scene_dirty();
+    if (imgui_initialized_) {
+        refresh_asset_browser();
+    }
+
+    char buf[384];
+    std::snprintf(buf, sizeof(buf), "[Scene] Loaded '%s' (%zu nodes, %u entities)",
+                  resolved.filename().string().c_str(),
+                  scene_.node_count(),
+                  last_total_entities_);
+    log_message(IRIGE_LOG_INFO, buf);
+    return true;
+}
+
+bool EditorApp::switch_project(const ProjectManifest& project) {
+    if (sim_state_ != SimulationState::Stopped) {
+        stop_play_mode();
+    }
+    has_play_snapshot_ = false;
+
+    active_project_ = project;
+    project_root_ = project.root_dir.empty() ? engine_root_ : project.root_dir;
+    browser_dir_ = project_root_;
+
+    // Reset cached models cleanly when switching project contexts
+    for (auto& slot : model_cache_) {
+        slot.model.destroy();
+        slot.path[0] = '\0';
+        slot.loaded = false;
+    }
+
+    bool ok = false;
+    std::error_code ec;
+    if (!active_project_.main_scene.empty()) {
+        const std::filesystem::path candidate = project_root_ / active_project_.main_scene;
+        const std::string resolved = resolve_asset_file(
+            exe_dir_, project_root_, engine_root_, active_project_.main_scene);
+        const std::filesystem::path target = std::filesystem::exists(candidate, ec)
+            ? candidate
+            : std::filesystem::path(resolved);
+        if (std::filesystem::exists(target, ec)) {
+            ok = load_scene(target);
+        }
+    }
+    if (!ok) {
+        new_scene();
+    }
+    refresh_asset_browser();
+    update_window_title();
+
+    char msg[256];
+    std::snprintf(msg, sizeof(msg), "[Project] Switched to '%s'", active_project_.name.c_str());
+    log_message(IRIGE_LOG_INFO, msg);
+    return true;
+}
+
+scene::LocalBounds EditorApp::lookup_bounds_cb(const scene::SceneNode& node, void* user_data) noexcept {
+    const auto* self = static_cast<const EditorApp*>(user_data);
+    return self ? self->lookup_node_bounds(node) : scene::LocalBounds{};
+}
+
+scene::LocalBounds EditorApp::lookup_node_bounds(const scene::SceneNode& node) const noexcept {
+    if (node.type == scene::NodeType::MeshInstance) {
+        if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
+            return scene::LocalBounds{model->aabb_min, model->aabb_max, true};
+        }
+    }
+    return scene::LocalBounds{};
+}
+
+scene::NodeId EditorApp::pick_viewport_point(
+    glm::vec2 point_px,
+    glm::vec2 rect_min_px,
+    glm::vec2 rect_size_px) const noexcept {
+    const float aspect = rect_size_px.x / std::max(1.0f, rect_size_px.y);
+    const glm::mat4 view = camera_.view_matrix();
+    const glm::mat4 proj = camera_.projection_matrix(aspect);
+    const scene::Ray ray = scene::screen_point_to_ray(point_px, rect_min_px, rect_size_px, view, proj);
+    const scene::PickResult res = scene::pick_scene_node(
+        scene_,
+        ray,
+        &EditorApp::lookup_bounds_cb,
+        const_cast<EditorApp*>(this),
+        scene_.camera_node_id());
+    return res.hit ? res.node_id : scene::kInvalidNodeId;
+}
+
+void EditorApp::frame_selected_node() noexcept {
+    const scene::NodeId target_id = (selected_node_id_ != scene::kInvalidNodeId)
+        ? selected_node_id_
+        : scene_.root_id();
+    const scene::SceneNode* target = scene_.find_node(target_id);
+    if (!target || target_id == scene_.camera_node_id()) {
+        return;
+    }
+
+    glm::vec3 center{0.0f};
+    float radius = 10.0f;
+    scene::compute_node_focus_bounds(
+        scene_, target_id, &EditorApp::lookup_bounds_cb, this, center, radius);
+
+    const float half_fov_tan = std::max(0.15f, std::tan(glm::radians(camera_.fov_deg * 0.5f)));
+    const float dist = std::clamp((radius * 1.45f) / half_fov_tan, 5.0f, 160.0f);
+
+    glm::vec3 view_dir = camera_.forward();
+    if (view_dir.y > -0.15f) {
+        view_dir.y = -0.35f;
+        view_dir = glm::normalize(view_dir);
+    }
+
+    glm::vec3 dest_pos = center - view_dir * dist;
+    if (camera_.clamp_to_terrain) {
+        const float min_y = sample_scene_terrain_height(scene_, dest_pos.x, dest_pos.z) + 2.5f;
+        if (dest_pos.y < min_y) {
+            dest_pos.y = min_y;
+        }
+    }
+
+    const glm::vec3 to_target = glm::normalize(center - dest_pos);
+    const float target_pitch = std::clamp(glm::degrees(std::asin(std::clamp(to_target.y, -1.0f, 1.0f))), -85.0f, 85.0f);
+    const float target_yaw = glm::degrees(std::atan2(to_target.z, to_target.x));
+
+    focus_start_pos_ = camera_.position;
+    focus_target_pos_ = dest_pos;
+    focus_start_yaw_ = camera_.yaw_deg;
+    focus_target_yaw_ = target_yaw;
+    // Wrap yaw shortest path
+    while (focus_target_yaw_ - focus_start_yaw_ > 180.0f) {
+        focus_target_yaw_ -= 360.0f;
+    }
+    while (focus_target_yaw_ - focus_start_yaw_ < -180.0f) {
+        focus_target_yaw_ += 360.0f;
+    }
+    focus_start_pitch_ = camera_.pitch_deg;
+    focus_target_pitch_ = target_pitch;
+    focus_elapsed_ = 0.0f;
+    focus_anim_active_ = true;
+}
+
+void EditorApp::refresh_scene_modal_files() {
+    modal_scene_files_.clear();
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    auto scan_dir = [&](const fs::path& dir) {
+        if (dir.empty() || !fs::exists(dir, ec) || !fs::is_directory(dir, ec)) {
+            return;
+        }
+        for (const auto& entry : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+            if (entry.is_regular_file(ec) && is_scene_file_ext(entry.path())) {
+                modal_scene_files_.push_back(entry.path().lexically_normal().string());
+            }
+        }
+    };
+
+    scan_dir(project_root_ / "scenes");
+    scan_dir(project_root_ / "assets" / "scenes");
+    if (engine_root_ != project_root_) {
+        scan_dir(engine_root_ / "assets" / "scenes");
+    }
+    std::sort(modal_scene_files_.begin(), modal_scene_files_.end());
+    modal_scene_files_.erase(
+        std::unique(modal_scene_files_.begin(), modal_scene_files_.end()),
+        modal_scene_files_.end());
+}
+
+void EditorApp::open_scene_dialog() {
+    refresh_scene_modal_files();
+    scene_modal_error_[0] = '\0';
+    if (!current_scene_path_.empty()) {
+        copy_cstr(scene_modal_path_, sizeof(scene_modal_path_), current_scene_path_.string());
+    } else if (!modal_scene_files_.empty()) {
+        copy_cstr(scene_modal_path_, sizeof(scene_modal_path_), modal_scene_files_[0]);
+    } else {
+        copy_cstr(scene_modal_path_, sizeof(scene_modal_path_),
+                  (project_root_ / "scenes" / "main.irige").string());
+    }
+    request_open_scene_modal_ = true;
+}
+
+void EditorApp::save_scene_current_or_prompt() {
+    if (!current_scene_path_.empty()) {
+        save_scene(current_scene_path_);
+        return;
+    }
+    scene_modal_error_[0] = '\0';
+    const std::filesystem::path default_out = project_root_ / "scenes" / "main.irige";
+    copy_cstr(scene_modal_path_, sizeof(scene_modal_path_), default_out.string());
+    request_save_scene_modal_ = true;
 }
 
 void EditorApp::refresh_asset_browser() {
@@ -609,6 +996,7 @@ void EditorApp::refresh_asset_browser() {
         item.is_directory = entry.is_directory(ec);
         item.is_script_library = !item.is_directory && is_shared_library_ext(p);
         item.is_model_asset = !item.is_directory && is_model_file_ext(p);
+        item.is_scene_file = !item.is_directory && is_scene_file_ext(p);
         if (!item.is_directory) {
             item.size_bytes = entry.file_size(ec);
         }
@@ -713,6 +1101,128 @@ void EditorApp::build_default_dock_layout(unsigned int dockspace_id, float width
     ImGui::DockBuilderDockWindow("Output Console", dock_bottom);
 
     ImGui::DockBuilderFinish(root);
+}
+
+void EditorApp::draw_main_menu_bar() {
+    if (!ImGui::BeginMainMenuBar()) {
+        return;
+    }
+
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New Scene")) {
+            new_scene();
+        }
+        if (ImGui::MenuItem("Open Scene...", "Ctrl+O")) {
+            open_scene_dialog();
+        }
+        if (ImGui::MenuItem("Save Scene", "Ctrl+S")) {
+            save_scene_current_or_prompt();
+        }
+        if (ImGui::MenuItem("Save Scene As...")) {
+            scene_modal_error_[0] = '\0';
+            if (!current_scene_path_.empty()) {
+                copy_cstr(scene_modal_path_, sizeof(scene_modal_path_), current_scene_path_.string());
+            } else {
+                copy_cstr(scene_modal_path_, sizeof(scene_modal_path_),
+                          (project_root_ / "scenes" / "main.irige").string());
+            }
+            request_save_scene_modal_ = true;
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quit", "Ctrl+Q") && window_) {
+            glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Project")) {
+        if (ImGui::MenuItem("Project Manager...")) {
+            project_manager_.refresh_recent();
+            project_manager_open_ = true;
+        }
+        ImGui::EndMenu();
+    }
+
+    ImGui::EndMainMenuBar();
+}
+
+void EditorApp::draw_scene_file_modals() {
+    if (request_open_scene_modal_) {
+        ImGui::OpenPopup("Open Scene");
+        request_open_scene_modal_ = false;
+    }
+    if (request_save_scene_modal_) {
+        ImGui::OpenPopup("Save Scene As");
+        request_save_scene_modal_ = false;
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(540.0f, 320.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Open Scene", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextColored(theme::kAccentBlueHover, "Discovered .irige Scenes");
+        ImGui::BeginChild("##OpenSceneList", ImVec2(0.0f, 160.0f), ImGuiChildFlags_Borders);
+        if (modal_scene_files_.empty()) {
+            ImGui::TextColored(theme::kTextMuted, "No .irige scenes found under scenes/ or assets/scenes/.");
+        }
+        for (const auto& file : modal_scene_files_) {
+            const bool selected = (std::string_view(scene_modal_path_) == file);
+            if (ImGui::Selectable(file.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                copy_cstr(scene_modal_path_, sizeof(scene_modal_path_), file);
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    if (load_scene(scene_modal_path_)) {
+                        ImGui::CloseCurrentPopup();
+                    } else {
+                        copy_cstr(scene_modal_error_, sizeof(scene_modal_error_),
+                                  "Failed to load selected .irige scene (see Console).");
+                    }
+                }
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::Spacing();
+        ImGui::InputText("Path", scene_modal_path_, sizeof(scene_modal_path_));
+        if (scene_modal_error_[0] != '\0') {
+            ImGui::TextColored(theme::kErrorRed, "%s", scene_modal_error_);
+        }
+        if (ImGui::Button("Load Scene", ImVec2(120.0f, 0.0f))) {
+            if (load_scene(scene_modal_path_)) {
+                ImGui::CloseCurrentPopup();
+            } else {
+                copy_cstr(scene_modal_error_, sizeof(scene_modal_error_),
+                          "Failed to load scene file (see Console).");
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(500.0f, 150.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Save Scene As", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::InputText("Save Path", scene_modal_path_, sizeof(scene_modal_path_));
+        if (scene_modal_error_[0] != '\0') {
+            ImGui::TextColored(theme::kErrorRed, "%s", scene_modal_error_);
+        }
+        ImGui::Spacing();
+        if (ImGui::Button("Save Scene", ImVec2(120.0f, 0.0f))) {
+            if (save_scene(scene_modal_path_)) {
+                ImGui::CloseCurrentPopup();
+            } else {
+                copy_cstr(scene_modal_error_, sizeof(scene_modal_error_),
+                          "Failed to save scene (see Console).");
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 void EditorApp::draw_dockspace() {
@@ -833,6 +1343,43 @@ void EditorApp::draw_top_toolbar(const core::LinearArena& frame_arena, const cor
         ImGui::PopStyleColor(2);
     }
 
+    ImGui::SameLine(0.0f, 14.0f);
+
+    auto draw_gizmo_mode_btn = [&](const char* label, GizmoOperation op) {
+        const bool active = (gizmo_op_ == op);
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::kAccentBlueActive);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kAccentBlue);
+        }
+        if (ImGui::Button(label)) {
+            gizmo_op_ = op;
+        }
+        if (active) {
+            ImGui::PopStyleColor(2);
+        }
+        ImGui::SameLine();
+    };
+
+    draw_gizmo_mode_btn("Move [W]", GizmoOperation::Translate);
+    draw_gizmo_mode_btn("Rotate [E]", GizmoOperation::Rotate);
+    draw_gizmo_mode_btn("Scale [R]", GizmoOperation::Scale);
+
+    if (ImGui::Button(gizmo_world_space_ ? "World" : "Local")) {
+        gizmo_world_space_ = !gizmo_world_space_;
+    }
+    ImGui::SameLine();
+
+    if (gizmo_snap_) {
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::kAccentBlueActive);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kAccentBlue);
+    }
+    if (ImGui::Button("Snap")) {
+        gizmo_snap_ = !gizmo_snap_;
+    }
+    if (gizmo_snap_) {
+        ImGui::PopStyleColor(2);
+    }
+
     // Live telemetry pill on the right (zero heap allocations)
     char pill_buf[192];
     std::snprintf(pill_buf, sizeof(pill_buf),
@@ -929,6 +1476,7 @@ void EditorApp::draw_scene_tree_panel() {
             const scene::NodeId created = scene_.add_node(name_buf, type, parent);
             if (created != scene::kInvalidNodeId) {
                 selected_node_id_ = created;
+                mark_scene_dirty();
                 char log_buf[128];
                 std::snprintf(log_buf, sizeof(log_buf), "[Scene] Added node '%s'", name_buf);
                 log_message(IRIGE_LOG_INFO, log_buf);
@@ -975,6 +1523,7 @@ void EditorApp::draw_scene_tree_panel() {
         if (scene_.remove_node(selected_node_id_)) {
             script_host_.prune_missing_nodes(scene_);
             selected_node_id_ = scene_.root_id();
+            mark_scene_dirty();
         }
     }
     ImGui::EndDisabled();
@@ -1012,12 +1561,13 @@ void EditorApp::draw_inspector_panel() {
     ImGui::SameLine();
     if (ImGui::Checkbox("Active", &node->active)) {
         script_host_.set_node_active(node->id, node->active, is_playing, is_paused);
+        mark_scene_dirty();
     }
 
     if (is_core_scene_node(scene_, node->id)) {
         ImGui::Text("Name: %s", node->name);
-    } else {
-        ImGui::InputText("Name", node->name, sizeof(node->name));
+    } else if (ImGui::InputText("Name", node->name, sizeof(node->name))) {
+        mark_scene_dirty();
     }
 
     ImGui::Separator();
@@ -1034,44 +1584,60 @@ void EditorApp::draw_inspector_panel() {
             } else if (node->id == scene_.sun_node_id()) {
                 scene_.sync_to_sun_from_node();
             }
+            mark_scene_dirty();
         }
     }
 
     if (node->id == scene_.camera_node_id()) {
         if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::SliderFloat("FOV (deg)", &camera_.fov_deg, 25.0f, 90.0f, "%.1f");
-            ImGui::SliderFloat("Fly Speed", &camera_.move_speed, 5.0f, 120.0f, "%.1f");
-            ImGui::Checkbox("Clamp Above Terrain", &camera_.clamp_to_terrain);
+            bool cam_changed = false;
+            cam_changed |= ImGui::SliderFloat("FOV (deg)", &camera_.fov_deg, 25.0f, 90.0f, "%.1f");
+            cam_changed |= ImGui::SliderFloat("Fly Speed", &camera_.move_speed, 5.0f, 120.0f, "%.1f");
+            cam_changed |= ImGui::Checkbox("Clamp Above Terrain", &camera_.clamp_to_terrain);
+            if (cam_changed) {
+                mark_scene_dirty();
+            }
         }
     }
 
     if (node->id == scene_.sun_node_id()) {
         if (ImGui::CollapsingHeader("Sun & Atmosphere", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& sun = scene_.sun();
+            bool sun_changed = false;
             float azimuth_deg = glm::degrees(sun.azimuth_rad);
             if (ImGui::SliderFloat("Sun Azimuth", &azimuth_deg, 0.0f, 360.0f, "%.1f deg")) {
                 sun.azimuth_rad = glm::radians(azimuth_deg);
                 node->transform.rotation_deg.y = azimuth_deg;
+                sun_changed = true;
             }
             if (ImGui::SliderFloat("Sun Elevation", &sun.elevation_deg, 2.0f, 88.0f, "%.1f deg")) {
                 node->transform.rotation_deg.x = -sun.elevation_deg;
+                sun_changed = true;
             }
-            ImGui::SliderFloat("Sun Intensity", &sun.intensity, 0.0f, 10.0f, "%.2f");
-            ImGui::ColorEdit3("Sun Color", &sun.color.x);
-            ImGui::SliderFloat("Fog Density", &sun.fog_density, 0.0f, 0.02f, "%.5f");
+            sun_changed |= ImGui::SliderFloat("Sun Intensity", &sun.intensity, 0.0f, 10.0f, "%.2f");
+            sun_changed |= ImGui::ColorEdit3("Sun Color", &sun.color.x);
+            sun_changed |= ImGui::SliderFloat("Fog Density", &sun.fog_density, 0.0f, 0.02f, "%.5f");
+            if (sun_changed) {
+                mark_scene_dirty();
+            }
         }
         if (ImGui::CollapsingHeader("Shadow Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& sun = scene_.sun();
-            ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
+            bool sh_changed = false;
+            sh_changed |= ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
             static const char* kResLabels[] = {"1024 x 1024", "2048 x 2048", "4096 x 4096"};
             static constexpr std::uint32_t kResValues[] = {1024u, 2048u, 4096u};
             int res_idx = (sun.shadow_resolution <= 1024u) ? 0 : (sun.shadow_resolution <= 2048u ? 1 : 2);
             if (ImGui::Combo("Resolution", &res_idx, kResLabels, 3)) {
                 sun.shadow_resolution = kResValues[res_idx];
                 shadow_pass_.resize(static_cast<int>(sun.shadow_resolution));
+                sh_changed = true;
             }
-            ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
-            ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
+            sh_changed |= ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
+            sh_changed |= ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
+            if (sh_changed) {
+                mark_scene_dirty();
+            }
             ImGui::TextColored(
                 theme::kTextMuted,
                 "Shadow Map: %dx%d  |  VRAM: %.2f MB",
@@ -1090,18 +1656,24 @@ void EditorApp::draw_inspector_panel() {
                 "High (512x512)",
                 "Ultra (768x768)",
             };
+            bool terrain_changed = false;
             int quality_idx = static_cast<int>(ts.quality);
             if (ImGui::Combo("Quality", &quality_idx, kQualityItems, 4)) {
                 ts.quality = static_cast<rhi::QualityPreset>(quality_idx);
+                terrain_changed = true;
             }
-            ImGui::DragFloat("World Size", &ts.world_size, 2.0f, 64.0f, 1024.0f, "%.0f m");
-            ImGui::SliderFloat("Max Height", &ts.max_height, 4.0f, 140.0f, "%.1f m");
+            terrain_changed |= ImGui::DragFloat("World Size", &ts.world_size, 2.0f, 64.0f, 1024.0f, "%.0f m");
+            terrain_changed |= ImGui::SliderFloat("Max Height", &ts.max_height, 4.0f, 140.0f, "%.1f m");
 
             const std::uint32_t seed_step = 1u;
-            ImGui::InputScalar("Seed", ImGuiDataType_U32, &ts.seed, &seed_step);
+            terrain_changed |= ImGui::InputScalar("Seed", ImGuiDataType_U32, &ts.seed, &seed_step);
             int octaves_i = static_cast<int>(ts.octaves);
             if (ImGui::SliderInt("Octaves", &octaves_i, 1, 8)) {
                 ts.octaves = static_cast<std::uint32_t>(octaves_i);
+                terrain_changed = true;
+            }
+            if (terrain_changed) {
+                mark_scene_dirty();
             }
 
             if (ImGui::Button("Regenerate", ImVec2(-FLT_MIN, 0.0f))) {
@@ -1123,29 +1695,37 @@ void EditorApp::draw_inspector_panel() {
             if (ImGui::SliderInt("Entity Count", &count_i, 0, static_cast<int>(IRIGE_ECS_MAX_ENTITIES))) {
                 sw.entity_count = static_cast<std::uint32_t>(std::max(0, count_i));
                 respawn_swarm();
+                mark_scene_dirty();
             }
 
             if (ImGui::Button("1K")) {
                 sw.entity_count = 1000u;
                 respawn_swarm();
+                mark_scene_dirty();
             }
             ImGui::SameLine();
             if (ImGui::Button("5K")) {
                 sw.entity_count = 5000u;
                 respawn_swarm();
+                mark_scene_dirty();
             }
             ImGui::SameLine();
             if (ImGui::Button("10K")) {
                 sw.entity_count = 10000u;
                 respawn_swarm();
+                mark_scene_dirty();
             }
             ImGui::SameLine();
             if (ImGui::Button("Respawn")) {
                 respawn_swarm();
             }
 
-            ImGui::Checkbox("Frustum Culling", &sw.frustum_culling);
-            ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx");
+            if (ImGui::Checkbox("Frustum Culling", &sw.frustum_culling)) {
+                mark_scene_dirty();
+            }
+            if (ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx")) {
+                mark_scene_dirty();
+            }
 
             ImGui::TextColored(
                 theme::kTextMuted,
@@ -1167,17 +1747,24 @@ void EditorApp::draw_inspector_panel() {
                 ImGuiInputTextFlags_EnterReturnsTrue);
 
             if (enter_model || ImGui::Button("Load / Apply Model")) {
-                assign_node_model(*node, node->asset_path);
+                if (assign_node_model(*node, node->asset_path)) {
+                    mark_scene_dirty();
+                }
             }
             ImGui::SameLine();
             if (ImGui::Button("Clear Model")) {
                 assign_node_model(*node, "");
+                mark_scene_dirty();
             }
 
-            ImGui::ColorEdit3("Albedo Tint", &node->albedo_tint.x);
-            ImGui::SliderFloat("Metallic Scale", &node->metallic_scale, 0.0f, 2.0f, "%.2f");
-            ImGui::SliderFloat("Roughness Scale", &node->roughness_scale, 0.05f, 2.0f, "%.2f");
-            ImGui::Checkbox("Cast Shadows", &node->cast_shadows);
+            bool mat_changed = false;
+            mat_changed |= ImGui::ColorEdit3("Albedo Tint", &node->albedo_tint.x);
+            mat_changed |= ImGui::SliderFloat("Metallic Scale", &node->metallic_scale, 0.0f, 2.0f, "%.2f");
+            mat_changed |= ImGui::SliderFloat("Roughness Scale", &node->roughness_scale, 0.05f, 2.0f, "%.2f");
+            mat_changed |= ImGui::Checkbox("Cast Shadows", &node->cast_shadows);
+            if (mat_changed) {
+                mark_scene_dirty();
+            }
 
             if (const assets::GpuMeshModel* model = cached_model(node->model_cache_idx)) {
                 ImGui::TextColored(
@@ -1288,13 +1875,18 @@ void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_contr
     }
 }
 
-void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, core::FrameTimer& timer) {
+void EditorApp::draw_viewport_panel_and_render(
+    core::LinearArena& frame_arena,
+    core::FrameTimer& timer,
+    double frame_dt) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     const bool vp_open = ImGui::Begin("3D Viewport");
     ImGui::PopStyleVar();
 
     if (!vp_open) {
         viewport_looking_ = false;
+        lmb_press_in_viewport_ = false;
+        focus_anim_active_ = false;
         last_draw_calls_ = 0u;
         last_visible_entities_ = 0u;
         last_total_entities_ = ecs_world_ ? irige_ecs_count(ecs_world_) : 0u;
@@ -1316,13 +1908,30 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
     const bool vp_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     const bool vp_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
     const bool canvas_hovered = vp_hovered && ImGui::IsMouseHoveringRect(canvas_min, canvas_max);
+    const bool gizmo_blocking_nav = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
 
-    if (canvas_hovered && !ImGui::IsAnyItemActive() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (canvas_hovered && !ImGui::IsAnyItemActive() && !gizmo_blocking_nav &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         viewport_looking_ = true;
+        focus_anim_active_ = false;
         ImGui::SetWindowFocus();
     }
     if (viewport_looking_ && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
         viewport_looking_ = false;
+    }
+
+    if (focus_anim_active_) {
+        focus_elapsed_ += static_cast<float>(frame_dt);
+        constexpr float kFocusDuration = 0.22f;
+        const float raw_t = std::clamp(focus_elapsed_ / kFocusDuration, 0.0f, 1.0f);
+        const float smooth_t = raw_t * raw_t * (3.0f - 2.0f * raw_t);
+        camera_.position = glm::mix(focus_start_pos_, focus_target_pos_, smooth_t);
+        camera_.yaw_deg = focus_start_yaw_ + (focus_target_yaw_ - focus_start_yaw_) * smooth_t;
+        camera_.pitch_deg = focus_start_pitch_ + (focus_target_pitch_ - focus_start_pitch_) * smooth_t;
+        scene_.sync_from_camera(camera_);
+        if (raw_t >= 1.0f) {
+            focus_anim_active_ = false;
+        }
     }
 
     if (viewport_looking_) {
@@ -1333,14 +1942,37 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
         }
     }
 
-    if (canvas_hovered && !io.WantTextInput && io.MouseWheel != 0.0f) {
+    if (canvas_hovered && !io.WantTextInput && !gizmo_blocking_nav && io.MouseWheel != 0.0f) {
         camera_.adjust_fov(io.MouseWheel);
     }
 
-    const bool allow_camera_controls =
-        (viewport_looking_ || (canvas_hovered && vp_focused)) &&
+    const bool viewport_hotkey_ready =
+        (vp_focused || canvas_hovered) &&
+        !viewport_looking_ &&
+        !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
         !io.WantTextInput &&
-        !ImGui::IsAnyItemActive();
+        !io.KeyCtrl &&
+        !io.KeyAlt &&
+        !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+
+    if (viewport_hotkey_ready) {
+        if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
+            gizmo_op_ = GizmoOperation::Translate;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+            gizmo_op_ = GizmoOperation::Rotate;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+            gizmo_op_ = GizmoOperation::Scale;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+            frame_selected_node();
+        }
+    }
+
+    const bool allow_camera_controls =
+        viewport_looking_ &&
+        !io.WantTextInput &&
+        !ImGui::IsAnyItemActive() &&
+        !ImGuizmo::IsUsing();
 
     step_simulation(timer, allow_camera_controls);
 
@@ -1506,9 +2138,105 @@ void EditorApp::draw_viewport_panel_and_render(core::LinearArena& frame_arena, c
     // Subtle navigation overlay hint
     const ImVec2 rect_min = viewport_fbo_.is_valid() ? ImGui::GetItemRectMin() : canvas_min;
     ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // 3D Transform Gizmo (ImGuizmo) when a transformable node is selected and not in RMB camera-fly
+    if (viewport_fbo_.is_valid() &&
+        !viewport_looking_ &&
+        selected_node_id_ != scene::kInvalidNodeId &&
+        selected_node_id_ != scene_.root_id() &&
+        selected_node_id_ != scene_.camera_node_id()) {
+        if (scene::SceneNode* sel_node = scene_.find_node(selected_node_id_)) {
+            glm::mat4 world_mat = scene_.world_matrix(sel_node->id);
+            const glm::vec3 obj_pos{world_mat[3]};
+            if (glm::length(obj_pos - camera_.position) > 0.25f) {
+                const float vp_aspect = static_cast<float>(viewport_fbo_.width()) /
+                                        static_cast<float>(std::max(1, viewport_fbo_.height()));
+                const glm::mat4 cam_view = camera_.view_matrix();
+                const glm::mat4 cam_proj = camera_.projection_matrix(vp_aspect);
+
+                ImGuizmo::SetOrthographic(false);
+                ImGuizmo::SetDrawlist(dl);
+                ImGuizmo::SetRect(rect_min.x, rect_min.y, img_size.x, img_size.y);
+
+                ImGuizmo::OPERATION gz_op = ImGuizmo::TRANSLATE;
+                float snap_vals[3]{1.0f, 1.0f, 1.0f};
+                if (gizmo_op_ == GizmoOperation::Rotate) {
+                    gz_op = ImGuizmo::ROTATE;
+                    snap_vals[0] = 15.0f;
+                    snap_vals[1] = 15.0f;
+                    snap_vals[2] = 15.0f;
+                } else if (gizmo_op_ == GizmoOperation::Scale) {
+                    gz_op = ImGuizmo::SCALE;
+                    snap_vals[0] = 0.25f;
+                    snap_vals[1] = 0.25f;
+                    snap_vals[2] = 0.25f;
+                }
+                const ImGuizmo::MODE gz_mode = (gizmo_op_ == GizmoOperation::Scale)
+                    ? ImGuizmo::LOCAL
+                    : (gizmo_world_space_ ? ImGuizmo::WORLD : ImGuizmo::LOCAL);
+
+                if (ImGuizmo::Manipulate(
+                        glm::value_ptr(cam_view),
+                        glm::value_ptr(cam_proj),
+                        gz_op,
+                        gz_mode,
+                        glm::value_ptr(world_mat),
+                        nullptr,
+                        gizmo_snap_ ? snap_vals : nullptr)) {
+                    const glm::mat4 parent_world = (sel_node->parent_id != scene::kInvalidNodeId)
+                        ? scene_.world_matrix(sel_node->parent_id)
+                        : glm::mat4{1.0f};
+                    const float pdet = glm::determinant(parent_world);
+                    const glm::mat4 local_mat = (std::abs(pdet) > 1e-6f)
+                        ? (glm::inverse(parent_world) * world_mat)
+                        : world_mat;
+                    const scene::Transform decomp = scene::Transform::from_matrix(local_mat);
+                    if (gizmo_op_ == GizmoOperation::Translate) {
+                        sel_node->transform.position = decomp.position;
+                    } else if (gizmo_op_ == GizmoOperation::Rotate) {
+                        sel_node->transform.rotation_deg = decomp.rotation_deg;
+                    } else {
+                        sel_node->transform.scale = glm::max(decomp.scale, glm::vec3{0.01f});
+                    }
+                    if (sel_node->id == scene_.sun_node_id()) {
+                        scene_.sync_to_sun_from_node();
+                    }
+                    mark_scene_dirty();
+                }
+            }
+        }
+    }
+
+    // Left-click viewport raycast picking (only on non-drag click outside ImGuizmo handles)
+    const bool allow_pick = !viewport_looking_ && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+    if (allow_pick && canvas_hovered && !ImGui::IsAnyItemActive() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        lmb_press_in_viewport_ = true;
+        lmb_press_x_ = io.MousePos.x;
+        lmb_press_y_ = io.MousePos.y;
+    }
+    if (lmb_press_in_viewport_) {
+        const float dx = io.MousePos.x - lmb_press_x_;
+        const float dy = io.MousePos.y - lmb_press_y_;
+        if (dx * dx + dy * dy > 25.0f || !allow_pick) {
+            lmb_press_in_viewport_ = false;
+        } else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            if (canvas_hovered && allow_pick) {
+                const scene::NodeId picked = pick_viewport_point(
+                    glm::vec2{io.MousePos.x, io.MousePos.y},
+                    glm::vec2{rect_min.x, rect_min.y},
+                    glm::vec2{img_size.x, img_size.y});
+                if (picked != scene::kInvalidNodeId) {
+                    select_node(picked);
+                }
+            }
+            lmb_press_in_viewport_ = false;
+        }
+    }
+
     const char* hint = viewport_looking_
         ? "Looking (RMB)  |  WASD / Q / E Fly  |  Shift: Sprint"
-        : "RMB + Drag: Look  |  WASD / Q / E: Fly  |  Scroll: FOV";
+        : "RMB + WASD/Q/E: Fly  |  LMB: Pick  |  W/E/R: Gizmo  |  F: Frame";
     const ImVec2 text_sz = ImGui::CalcTextSize(hint);
     const ImVec2 badge_min(rect_min.x + 10.0f, rect_min.y + 10.0f);
     const ImVec2 badge_max(badge_min.x + text_sz.x + 16.0f, badge_min.y + text_sz.y + 10.0f);
@@ -1548,6 +2276,21 @@ void EditorApp::draw_asset_browser_panel() {
         refresh_asset_browser();
     }
     ImGui::SameLine();
+    if (ImGui::Button("Scenes")) {
+        const std::filesystem::path proj_scenes = project_root_ / "scenes";
+        const std::filesystem::path proj_asset_scenes = project_root_ / "assets" / "scenes";
+        const std::filesystem::path eng_scenes = engine_root_ / "assets" / "scenes";
+        std::error_code ec;
+        if (std::filesystem::exists(proj_scenes, ec)) {
+            browser_dir_ = proj_scenes;
+        } else if (std::filesystem::exists(proj_asset_scenes, ec)) {
+            browser_dir_ = proj_asset_scenes;
+        } else {
+            browser_dir_ = eng_scenes;
+        }
+        refresh_asset_browser();
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Refresh")) {
         refresh_asset_browser();
     }
@@ -1560,6 +2303,8 @@ void EditorApp::draw_asset_browser_panel() {
         has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_script_library;
     const bool has_selected_model =
         has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_model_asset;
+    const bool has_selected_scene =
+        has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_scene_file;
 
     ImGui::BeginDisabled(!has_selected_lib || selected_node_id_ == scene::kInvalidNodeId);
     if (ImGui::Button("Attach Script")) {
@@ -1572,6 +2317,7 @@ void EditorApp::draw_asset_browser_panel() {
             if (sim_state_ == SimulationState::Paused) {
                 script_host_.pause_all();
             }
+            mark_scene_dirty();
         }
     }
     ImGui::EndDisabled();
@@ -1580,6 +2326,13 @@ void EditorApp::draw_asset_browser_panel() {
     if (ImGui::Button("Spawn / Assign Model")) {
         const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
         spawn_or_assign_model_from_browser(entry.full_path);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!has_selected_scene);
+    if (ImGui::Button("Open Scene")) {
+        const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
+        load_scene(entry.full_path);
     }
     ImGui::EndDisabled();
 
@@ -1596,22 +2349,26 @@ void EditorApp::draw_asset_browser_panel() {
 
         char row_label[192];
         if (entry.is_directory) {
-            std::snprintf(row_label, sizeof(row_label), "[DIR]  %s", entry.name);
+            std::snprintf(row_label, sizeof(row_label), "[DIR]   %s", entry.name);
         } else if (entry.is_script_library) {
-            std::snprintf(row_label, sizeof(row_label), "[LIB]  %s  (%.1f KB)",
+            std::snprintf(row_label, sizeof(row_label), "[LIB]   %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         } else if (entry.is_model_asset) {
-            std::snprintf(row_label, sizeof(row_label), "[GLTF] %s  (%.1f KB)",
+            std::snprintf(row_label, sizeof(row_label), "[GLTF]  %s  (%.1f KB)",
+                          entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
+        } else if (entry.is_scene_file) {
+            std::snprintf(row_label, sizeof(row_label), "[SCENE] %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         } else {
-            std::snprintf(row_label, sizeof(row_label), "       %s  (%.1f KB)",
+            std::snprintf(row_label, sizeof(row_label), "        %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         }
 
-        const bool pushed_color = entry.is_directory || entry.is_script_library || entry.is_model_asset;
+        const bool pushed_color =
+            entry.is_directory || entry.is_script_library || entry.is_model_asset || entry.is_scene_file;
         if (entry.is_directory) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kAccentBlueHover);
-        } else if (entry.is_script_library) {
+        } else if (entry.is_script_library || entry.is_scene_file) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kSuccessGreen);
         } else if (entry.is_model_asset) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarnAmber);
@@ -1641,9 +2398,13 @@ void EditorApp::draw_asset_browser_panel() {
                         if (sim_state_ == SimulationState::Paused) {
                             script_host_.pause_all();
                         }
+                        mark_scene_dirty();
                     }
                 } else if (entry.is_model_asset) {
                     spawn_or_assign_model_from_browser(entry.full_path);
+                } else if (entry.is_scene_file) {
+                    load_scene(entry.full_path);
+                    break;
                 }
             }
         }
@@ -1712,18 +2473,56 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
+    ImGuizmo::BeginFrame();
 
     const ImGuiIO& io = ImGui::GetIO();
+    const bool ctrl_held =
+        (glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) ||
+        (glfwGetKey(window_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
 
-    // Esc exits viewport mouse-look; Ctrl+Q closes editor cleanly
+    // Ctrl+Q closes editor cleanly
+    if (ctrl_held && glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) {
+        glfwSetWindowShouldClose(window_, GLFW_TRUE);
+    }
+
+    if (project_manager_open_) {
+        if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+            project_manager_open_ = false;
+        }
+        const ProjectSelection sel = project_manager_.draw_ui(true);
+        if (sel.cancelled) {
+            project_manager_open_ = false;
+        } else if (sel.confirmed) {
+            project_manager_open_ = false;
+            switch_project(sel.manifest);
+        }
+
+        ImGui::Render();
+        int fb_w = 1;
+        int fb_h = 1;
+        glfwGetFramebufferSize(window_, &fb_w, &fb_h);
+        renderer_->begin_backbuffer_pass(fb_w, fb_h);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(window_);
+        return;
+    }
+
+    // Esc exits viewport mouse-look
     if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS && viewport_looking_) {
         viewport_looking_ = false;
     }
-    if ((glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
-         glfwGetKey(window_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) &&
-        glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) {
-        glfwSetWindowShouldClose(window_, GLFW_TRUE);
+
+    const bool ctrl_s = !io.WantTextInput && ctrl_held && (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS);
+    if (ctrl_s && !prev_ctrl_s_) {
+        save_scene_current_or_prompt();
     }
+    prev_ctrl_s_ = ctrl_s;
+
+    const bool ctrl_o = !io.WantTextInput && ctrl_held && (glfwGetKey(window_, GLFW_KEY_O) == GLFW_PRESS);
+    if (ctrl_o && !prev_ctrl_o_) {
+        open_scene_dialog();
+    }
+    prev_ctrl_o_ = ctrl_o;
 
     const bool f1 = !io.WantTextInput && (glfwGetKey(window_, GLFW_KEY_F1) == GLFW_PRESS);
     if (f1 && !prev_f1_) {
@@ -1731,18 +2530,20 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
     }
     prev_f1_ = f1;
 
+    draw_main_menu_bar();
     draw_dockspace();
     draw_scene_tree_panel();
     draw_inspector_panel();
 
     if (terrain_dirty_) {
-        regenerate_terrain();
+        regenerate_terrain(true);
     }
 
-    draw_viewport_panel_and_render(frame_arena, timer);
+    draw_viewport_panel_and_render(frame_arena, timer, dt);
     draw_asset_browser_panel();
     draw_output_console_panel();
     draw_top_toolbar(frame_arena, timer);
+    draw_scene_file_modals();
 
     ImGui::Render();
 
