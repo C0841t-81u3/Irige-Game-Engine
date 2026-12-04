@@ -168,6 +168,10 @@ bool parse_node_type_val(std::string_view val, NodeType& out_type) noexcept {
         out_type = NodeType::MeshInstance;
         return true;
     }
+    if (val == "CharacterBody3D") {
+        out_type = NodeType::CharacterBody3D;
+        return true;
+    }
     if (val == "Node3D" || val == "Empty") {
         out_type = NodeType::Empty;
         return true;
@@ -336,6 +340,24 @@ std::string SceneSerializer::serialize_to_string(
                 << node->albedo_tint.z << "\n";
             oss << "metallic_scale = " << node->metallic_scale << "\n";
             oss << "roughness_scale = " << node->roughness_scale << "\n";
+            oss << "cast_shadows = " << (node->cast_shadows ? "true" : "false") << "\n";
+        }
+        if (node->type == NodeType::CharacterBody3D) {
+            const CharacterSettings& ch = node->character;
+            oss << "capsule_radius = " << ch.capsule_radius << "\n";
+            oss << "capsule_height = " << ch.capsule_height << "\n";
+            oss << "move_speed = " << ch.move_speed << "\n";
+            oss << "sprint_speed = " << ch.sprint_speed << "\n";
+            oss << "jump_velocity = " << ch.jump_velocity << "\n";
+            oss << "gravity = " << ch.gravity << "\n";
+            oss << "max_slope_deg = " << ch.max_slope_deg << "\n";
+            oss << "follow_camera = " << (ch.follow_camera ? "true" : "false") << "\n";
+            oss << "arm_length = " << ch.arm_length << "\n";
+            oss << "pivot_height = " << ch.pivot_height << "\n";
+            oss << "shoulder_offset = " << ch.shoulder_offset << "\n";
+            oss << "lag_speed = " << ch.lag_speed << "\n";
+            oss << "albedo_tint = " << node->albedo_tint.x << ", " << node->albedo_tint.y << ", "
+                << node->albedo_tint.z << "\n";
             oss << "cast_shadows = " << (node->cast_shadows ? "true" : "false") << "\n";
         }
     }
@@ -569,6 +591,23 @@ bool SceneSerializer::deserialize_from_string(
             else if (key == "metallic_scale") ok = parse_float_val(val, node->metallic_scale);
             else if (key == "roughness_scale") ok = parse_float_val(val, node->roughness_scale);
             else if (key == "cast_shadows") ok = parse_bool_val(val, node->cast_shadows);
+            else if (key == "capsule_radius") ok = parse_float_val(val, node->character.capsule_radius);
+            else if (key == "capsule_height") ok = parse_float_val(val, node->character.capsule_height);
+            else if (key == "move_speed") ok = parse_float_val(val, node->character.move_speed);
+            else if (key == "sprint_speed") ok = parse_float_val(val, node->character.sprint_speed);
+            else if (key == "jump_velocity") ok = parse_float_val(val, node->character.jump_velocity);
+            else if (key == "gravity") ok = parse_float_val(val, node->character.gravity);
+            else if (key == "max_slope_deg") ok = parse_float_val(val, node->character.max_slope_deg);
+            else if (key == "follow_camera") ok = parse_bool_val(val, node->character.follow_camera);
+            else if (key == "arm_length") ok = parse_float_val(val, node->character.arm_length);
+            else if (key == "pivot_height") ok = parse_float_val(val, node->character.pivot_height);
+            else if (key == "shoulder_offset") ok = parse_float_val(val, node->character.shoulder_offset);
+            else if (key == "lag_speed") ok = parse_float_val(val, node->character.lag_speed);
+            if (ok && node->type == NodeType::CharacterBody3D) {
+                node->character_state.position[0] = node->transform.position.x;
+                node->character_state.position[1] = node->transform.position.y;
+                node->character_state.position[2] = node->transform.position.z;
+            }
         } else {
             out_error = "Property outside section at line " + std::to_string(line_no);
             return false;

@@ -31,6 +31,7 @@ const char* node_type_label(NodeType type) noexcept {
         case NodeType::Terrain:          return "Terrain";
         case NodeType::EntitySwarm:      return "EntitySwarm";
         case NodeType::MeshInstance:     return "MeshInstance";
+        case NodeType::CharacterBody3D:  return "CharacterBody3D";
     }
     return "Node3D";
 }
@@ -125,6 +126,7 @@ void Scene::clear_empty(rhi::QualityPreset initial_quality) noexcept {
     terrain_node_id_ = kInvalidNodeId;
     swarm_node_id_ = kInvalidNodeId;
     sample_pillar_node_id_ = kInvalidNodeId;
+    player_node_id_ = kInvalidNodeId;
     sun_ = {};
     terrain_ = {};
     terrain_.quality = initial_quality;
@@ -138,6 +140,7 @@ void Scene::resolve_role_ids() noexcept {
     terrain_node_id_ = kInvalidNodeId;
     swarm_node_id_ = kInvalidNodeId;
     sample_pillar_node_id_ = kInvalidNodeId;
+    player_node_id_ = kInvalidNodeId;
 
     for (std::size_t i = 0; i < count_; ++i) {
         const SceneNode& n = nodes_[i];
@@ -160,6 +163,9 @@ void Scene::resolve_role_ids() noexcept {
                    sample_pillar_node_id_ == kInvalidNodeId &&
                    name == "SamplePillar") {
             sample_pillar_node_id_ = n.id;
+        } else if (n.type == NodeType::CharacterBody3D &&
+                   (player_node_id_ == kInvalidNodeId || name == "Player")) {
+            player_node_id_ = n.id;
         }
     }
 }
@@ -188,6 +194,15 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
         pillar->transform.scale = glm::vec3{3.5f, 3.5f, 3.5f};
         set_node_asset(*pillar, "assets/models/sample_pillar.glb");
     }
+
+    player_node_id_ = add_node("Player", NodeType::CharacterBody3D, root_id_);
+    if (SceneNode* player = find_node(player_node_id_)) {
+        player->transform.position = glm::vec3{0.0f, 12.0f, 30.0f};
+        player->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+        player->character_state.position[0] = player->transform.position.x;
+        player->character_state.position[1] = player->transform.position.y;
+        player->character_state.position[2] = player->transform.position.z;
+    }
 }
 
 NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) noexcept {
@@ -214,6 +229,9 @@ NodeId Scene::add_node(std::string_view name, NodeType type, NodeId parent_id) n
     node.type = type;
     node.active = true;
     node.script_enabled = true;
+    if (type == NodeType::CharacterBody3D) {
+        node.albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+    }
     set_node_name(node, name.empty() ? "Node3D" : name);
     if (type == NodeType::Root) {
         root_id_ = node.id;
@@ -384,6 +402,8 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
         snap.entries[i].metallic_scale = nodes_[i].metallic_scale;
         snap.entries[i].roughness_scale = nodes_[i].roughness_scale;
         snap.entries[i].cast_shadows = nodes_[i].cast_shadows;
+        snap.entries[i].character = nodes_[i].character;
+        snap.entries[i].character_state = nodes_[i].character_state;
     }
     snap.sun = sun_;
     snap.swarm = swarm_;
@@ -400,6 +420,8 @@ void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
             node->metallic_scale = snap.entries[i].metallic_scale;
             node->roughness_scale = snap.entries[i].roughness_scale;
             node->cast_shadows = snap.entries[i].cast_shadows;
+            node->character = snap.entries[i].character;
+            node->character_state = snap.entries[i].character_state;
         }
     }
     sun_ = snap.sun;

@@ -144,6 +144,11 @@ LocalBounds resolve_node_local_bounds(
             return LocalBounds{glm::vec3{-1.0f}, glm::vec3{1.0f}, true};
         case NodeType::EntitySwarm:
             return LocalBounds{glm::vec3{-2.0f}, glm::vec3{2.0f}, true};
+        case NodeType::CharacterBody3D: {
+            const float r = std::max(0.15f, node.character.capsule_radius);
+            const float h = std::max(0.4f, node.character.capsule_height);
+            return LocalBounds{glm::vec3{-r, 0.0f, -r}, glm::vec3{r, h, r}, true};
+        }
         case NodeType::Empty:
             return LocalBounds{glm::vec3{-0.8f}, glm::vec3{0.8f}, true};
     }

@@ -7,6 +7,7 @@
 #include <string_view>
 #include <glm/glm.hpp>
 
+#include "irige/c_api.h"
 #include "rhi/renderer.hpp"
 #include "scene/camera.hpp"
 
@@ -26,6 +27,7 @@ enum class NodeType : std::uint8_t {
     Terrain,
     EntitySwarm,
     MeshInstance,
+    CharacterBody3D,
 };
 
 [[nodiscard]] const char* node_type_label(NodeType type) noexcept;
@@ -37,6 +39,22 @@ struct Transform {
 
     [[nodiscard]] glm::mat4 matrix() const noexcept;
     [[nodiscard]] static Transform from_matrix(const glm::mat4& m) noexcept;
+};
+
+struct CharacterSettings {
+    float capsule_radius{0.42f};
+    float capsule_height{1.80f};
+    float move_speed{7.0f};
+    float sprint_speed{12.0f};
+    float jump_velocity{8.5f};
+    float gravity{22.0f};
+    float max_slope_deg{45.0f};
+
+    bool follow_camera{true};
+    float arm_length{6.0f};
+    float pivot_height{1.5f};
+    float shoulder_offset{0.45f};
+    float lag_speed{12.0f};
 };
 
 struct SceneNode {
@@ -56,6 +74,10 @@ struct SceneNode {
     float roughness_scale{1.0f};
     bool cast_shadows{true};
     int model_cache_idx{-1};
+
+    // CharacterBody3D physics & third-person Spring-Arm camera settings/state
+    CharacterSettings character{};
+    IrigeCharacterState character_state{};
 };
 
 struct SunSettings {
@@ -96,6 +118,8 @@ struct SceneSnapshotEntry {
     float metallic_scale{1.0f};
     float roughness_scale{1.0f};
     bool cast_shadows{true};
+    CharacterSettings character{};
+    IrigeCharacterState character_state{};
 };
 
 /// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
@@ -134,6 +158,7 @@ public:
     [[nodiscard]] NodeId terrain_node_id() const noexcept { return terrain_node_id_; }
     [[nodiscard]] NodeId swarm_node_id() const noexcept { return swarm_node_id_; }
     [[nodiscard]] NodeId sample_pillar_node_id() const noexcept { return sample_pillar_node_id_; }
+    [[nodiscard]] NodeId player_node_id() const noexcept { return player_node_id_; }
 
     [[nodiscard]] SunSettings& sun() noexcept { return sun_; }
     [[nodiscard]] const SunSettings& sun() const noexcept { return sun_; }
@@ -167,6 +192,7 @@ private:
     NodeId terrain_node_id_{kInvalidNodeId};
     NodeId swarm_node_id_{kInvalidNodeId};
     NodeId sample_pillar_node_id_{kInvalidNodeId};
+    NodeId player_node_id_{kInvalidNodeId};
 
     SunSettings sun_{};
     TerrainSettings terrain_{};
