@@ -47,6 +47,10 @@ pub struct IrigeEngineAPI {
     pub set_sun_angle: Option<unsafe extern "C" fn(ctx: *mut c_void, angle_radians: f32)>,
     pub get_entity_count: Option<unsafe extern "C" fn(ctx: *mut c_void) -> u32>,
     pub spawn_swarm: Option<unsafe extern "C" fn(ctx: *mut c_void, count: u32) -> u32>,
+    pub get_character_grounded: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: IrigeNodeId) -> i32>,
+    pub apply_character_impulse: Option<
+        unsafe extern "C" fn(ctx: *mut c_void, node_id: IrigeNodeId, impulse: *const IrigeVec3) -> i32,
+    >,
 }
 
 #[repr(C)]

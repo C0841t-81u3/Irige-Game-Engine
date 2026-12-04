@@ -58,6 +58,9 @@ typedef struct IrigeEngineAPI {
 
     uint32_t (*get_entity_count)(void* ctx);
     uint32_t (*spawn_swarm)(void* ctx, uint32_t count);
+
+    int (*get_character_grounded)(void* ctx, IrigeNodeId node_id);
+    int (*apply_character_impulse)(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse);
 } IrigeEngineAPI;
 
 /** Lifecycle vtable returned by irige_script_entry() in every script library. */

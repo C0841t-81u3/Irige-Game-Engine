@@ -17,6 +17,9 @@ extern "C" {
 /** Number of procedural mesh buckets in the Stage 3 megabuffer. */
 #define IRIGE_ECS_MESH_COUNT 3u
 
+/** Fixed upper bound on static OBB colliders in IrigePhysicsWorld. */
+#define IRIGE_PHYSICS_MAX_COLLIDERS 1024u
+
 /** Semantic version and ABI identifier returned by irige_core. */
 typedef struct IrigeVersion {
     uint32_t major;
@@ -159,6 +162,92 @@ uint32_t irige_ecs_cull_and_pack(
     uint32_t out_capacity,
     IrigeDrawBucket* out_buckets,
     uint32_t bucket_count);
+
+/** Opaque handle to a pre-allocated Rust 2D Spatial-Hash physics world. */
+typedef struct IrigePhysicsWorld IrigePhysicsWorld;
+
+/** Per-step character controller inputs transferred across C11 ABI. */
+typedef struct IrigeCharacterInput {
+    float move_dir_xz[2];
+    float dt;
+    float move_speed;
+    float sprint_speed;
+    float jump_velocity;
+    float gravity;
+    float max_slope_deg;
+    float capsule_radius;
+    float capsule_height;
+    float terrain_world_size;
+    float terrain_max_height;
+    uint32_t terrain_seed;
+    uint32_t terrain_octaves;
+    uint8_t jump_pressed;
+    uint8_t sprint;
+    uint8_t reserved0;
+    uint8_t reserved1;
+} IrigeCharacterInput;
+
+/** Persistent character controller state updated in place by irige_physics_step_character(). */
+typedef struct IrigeCharacterState {
+    float position[3];
+    float velocity[3];
+    float floor_normal[3];
+    float coyote_timer;
+    uint8_t is_grounded;
+    uint8_t on_steep_slope;
+    uint8_t reserved0;
+    uint8_t reserved1;
+} IrigeCharacterState;
+
+/** Allocates a fixed-capacity Rust Spatial-Hash physics world (0 -> IRIGE_PHYSICS_MAX_COLLIDERS). */
+IrigePhysicsWorld* irige_physics_create(uint32_t capacity);
+
+/** Frees an IrigePhysicsWorld created by irige_physics_create(). Safe no-op on NULL. */
+void irige_physics_destroy(IrigePhysicsWorld* world);
+
+/** Clears all static colliders and resets the spatial hash grid without freeing capacity. */
+void irige_physics_clear_colliders(IrigePhysicsWorld* world);
+
+/** Returns the active static collider count in world (0 if NULL). */
+uint32_t irige_physics_collider_count(const IrigePhysicsWorld* world);
+
+/**
+ * Adds a world-space OBB collider into the pre-allocated collider store (zero heap allocations).
+ * `basis` stores a column-major 3x3 rotation matrix `[c0.xyz, c1.xyz, c2.xyz]`.
+ * Returns 1 on success, 0 if world is NULL, full, or invalid extents are supplied.
+ */
+int irige_physics_add_obb_collider(
+    IrigePhysicsWorld* world,
+    const float center[3],
+    const float half_extents[3],
+    const float basis[9]);
+
+/** Rebuilds the pre-allocated 2D Spatial Hash Grid in place with zero heap allocations. */
+void irige_physics_rebuild_grid(IrigePhysicsWorld* world);
+
+/**
+ * Advances a CharacterBody3D capsule against deterministic Rust terrain height/slopes
+ * and spatial-hash static OBB colliders using iterative move-and-slide depenetration.
+ */
+void irige_physics_step_character(
+    const IrigePhysicsWorld* world,
+    const IrigeCharacterInput* input,
+    IrigeCharacterState* io_state);
+
+/**
+ * Casts a collision-aware spring-arm probe ray from `origin` along `dir` up to `max_distance`
+ * against both deterministic terrain and spatial-hash OBB colliders, returning a clamped safe distance.
+ */
+float irige_physics_raycast_spring_arm(
+    const IrigePhysicsWorld* world,
+    const float origin[3],
+    const float dir[3],
+    float max_distance,
+    float probe_radius,
+    float terrain_world_size,
+    float terrain_max_height,
+    uint32_t terrain_seed,
+    uint32_t terrain_octaves);
 
 #ifdef __cplusplus
 }
