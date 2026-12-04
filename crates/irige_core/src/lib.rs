@@ -5,6 +5,9 @@
 
 use core::ffi::c_char;
 
+mod physics;
+pub use physics::*;
+
 /// Stable ABI revision matching `IRIGE_C_ABI_VERSION` in `include/irige/c_api.h`.
 pub const C_ABI_VERSION: u32 = 1;
 
@@ -283,7 +286,7 @@ pub extern "C" fn irige_noise_ridged_fbm_2d(x: f32, z: f32, seed: u32, octaves: 
 }
 
 #[inline]
-fn sanitize_terrain_args(
+pub(crate) fn sanitize_terrain_args(
     world_size: f32,
     max_height: f32,
     seed: u32,
@@ -304,7 +307,7 @@ fn sanitize_terrain_args(
 }
 
 #[inline]
-fn sample_terrain_height_core(
+pub(crate) fn sample_terrain_height_core(
     x: f32,
     z: f32,
     world_size: f32,
