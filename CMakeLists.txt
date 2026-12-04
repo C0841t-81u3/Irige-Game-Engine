@@ -160,7 +160,15 @@ FetchContent_Declare(
     GIT_TAG        6b5799bae8a1fe3792691ef4b72ae26434c3e799
 )
 
-FetchContent_MakeAvailable(glfw glm imgui cgltf stb)
+# ImGuizmo (pinned commit) - Interactive 3D viewport gizmos
+FetchContent_Declare(
+    imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG        5b473bc30438dc128520b90b688745bca85c4a91
+    SOURCE_SUBDIR  src
+)
+
+FetchContent_MakeAvailable(glfw glm imgui cgltf stb imguizmo)
 
 find_package(OpenGL REQUIRED)
 
@@ -199,6 +207,21 @@ if(NOT WIN32)
     target_link_libraries(imgui PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
+add_library(imguizmo STATIC
+    "${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp"
+)
+target_include_directories(imguizmo SYSTEM PUBLIC
+    "${imguizmo_SOURCE_DIR}/src"
+)
+target_link_libraries(imguizmo PUBLIC
+    imgui
+)
+if(MSVC)
+    target_compile_options(imguizmo PRIVATE /W0)
+else()
+    target_compile_options(imguizmo PRIVATE -w)
+endif()
+
 # ---------------------------------------------------------------------------
 # Engine executable target
 # ---------------------------------------------------------------------------
@@ -206,6 +229,7 @@ add_executable(irige_engine
     src/main.cpp
     src/assets/gltf_importer.cpp
     src/editor/editor_app.cpp
+    src/editor/project_manager.cpp
     src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
@@ -216,7 +240,9 @@ add_executable(irige_engine
     src/rhi/shader_utils.cpp
     src/rhi/shadow_pass.cpp
     src/rhi/texture.cpp
+    src/scene/picking.cpp
     src/scene/scene.cpp
+    src/scene/scene_serializer.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
 )
@@ -230,6 +256,7 @@ target_link_libraries(irige_engine PRIVATE
     irige_core
     irige_asset_deps
     imgui
+    imguizmo
     glfw
     glm::glm
     OpenGL::GL
@@ -294,6 +321,7 @@ if(BUILD_TESTING)
         tests/irige_stage2_tests.cpp
         src/assets/gltf_importer.cpp
         src/editor/editor_app.cpp
+        src/editor/project_manager.cpp
         src/editor/theme.cpp
         src/rhi/framebuffer.cpp
         src/rhi/gl_loader.cpp
@@ -304,7 +332,9 @@ if(BUILD_TESTING)
         src/rhi/shader_utils.cpp
         src/rhi/shadow_pass.cpp
         src/rhi/texture.cpp
+        src/scene/picking.cpp
         src/scene/scene.cpp
+        src/scene/scene_serializer.cpp
         src/scripting/native_script_host.cpp
         src/world/terrain.cpp
     )
@@ -318,6 +348,7 @@ if(BUILD_TESTING)
         irige_core
         irige_asset_deps
         imgui
+        imguizmo
         glfw
         glm::glm
         OpenGL::GL
