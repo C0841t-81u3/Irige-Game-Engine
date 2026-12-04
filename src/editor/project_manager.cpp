@@ -254,14 +254,24 @@ bool ProjectManager::create_project(
 
     scene::Scene starter_scene;
     starter_scene.reset_default(rhi::QualityPreset::Medium);
-    if (scene::SceneNode* pillar = starter_scene.find_node(starter_scene.sample_pillar_node_id())) {
+    {
         const auto& ts = starter_scene.terrain();
         world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
         cfg.world_size = ts.world_size;
         cfg.max_height = ts.max_height;
         cfg.octaves = ts.octaves;
-        pillar->transform.position.y = world::sample_highland_height(
-            pillar->transform.position.x, pillar->transform.position.z, cfg);
+        if (scene::SceneNode* pillar = starter_scene.find_node(starter_scene.sample_pillar_node_id())) {
+            pillar->transform.position.y = world::sample_highland_height(
+                pillar->transform.position.x, pillar->transform.position.z, cfg);
+        }
+        if (scene::SceneNode* player = starter_scene.find_node(starter_scene.player_node_id())) {
+            player->transform.position.y = world::sample_highland_height(
+                player->transform.position.x, player->transform.position.z, cfg);
+            player->character_state.position[0] = player->transform.position.x;
+            player->character_state.position[1] = player->transform.position.y;
+            player->character_state.position[2] = player->transform.position.z;
+            player->character_state.is_grounded = 1u;
+        }
     }
     scene::Camera starter_cam;
     starter_scene.sync_to_camera(starter_cam);

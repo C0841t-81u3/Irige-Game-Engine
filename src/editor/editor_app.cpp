@@ -70,6 +70,7 @@ const char* node_badge(scene::NodeType type) noexcept {
         case scene::NodeType::Terrain:          return "[Mesh]";
         case scene::NodeType::EntitySwarm:      return "[Swarm]";
         case scene::NodeType::MeshInstance:     return "[GLTF]";
+        case scene::NodeType::CharacterBody3D:  return "[Body]";
         case scene::NodeType::Empty:            return "[Node]";
     }
     return "[Node]";
@@ -222,8 +223,9 @@ bool EditorApp::init(
 
     ecs_world_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
     ecs_play_snapshot_ = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
-    if (!ecs_world_ || !ecs_play_snapshot_) {
-        log_message(IRIGE_LOG_ERROR, "[ECS] Failed to allocate Rust SoA ECS worlds");
+    physics_world_ = irige_physics_create(IRIGE_PHYSICS_MAX_COLLIDERS);
+    if (!ecs_world_ || !ecs_play_snapshot_ || !physics_world_) {
+        log_message(IRIGE_LOG_ERROR, "[ECS/Physics] Failed to allocate Rust ECS or Physics worlds");
         return false;
     }
 
@@ -237,6 +239,8 @@ bool EditorApp::init(
         &EditorApp::api_set_sun_angle,
         &EditorApp::api_get_entity_count,
         &EditorApp::api_spawn_swarm,
+        &EditorApp::api_get_character_grounded,
+        &EditorApp::api_apply_character_impulse,
     };
     script_host_.init(engine_api, exe_dir_);
 
@@ -261,6 +265,15 @@ bool EditorApp::init(
                 scene_, pillar->transform.position.x, pillar->transform.position.z);
             assign_node_model(*pillar, pillar->asset_path);
         }
+        if (scene::SceneNode* player = scene_.find_node(scene_.player_node_id())) {
+            player->transform.position.y = sample_scene_terrain_height(
+                scene_, player->transform.position.x, player->transform.position.z);
+            player->character_state.position[0] = player->transform.position.x;
+            player->character_state.position[1] = player->transform.position.y;
+            player->character_state.position[2] = player->transform.position.z;
+            player->character_state.is_grounded = 1u;
+        }
+        sync_physics_colliders();
         respawn_swarm();
         attach_default_example_scripts();
         current_scene_path_.clear();
@@ -314,7 +327,7 @@ bool EditorApp::init(
     log_message(IRIGE_LOG_INFO, buf);
     std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
     log_message(IRIGE_LOG_INFO, buf);
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 5 workspace ready (ImGuizmo + Picking + .irige Scenes + Project Manager).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 6 workspace ready (Spatial-Hash Physics + CharacterBody3D + Spring-Arm).");
     return true;
 }
 
@@ -334,6 +347,10 @@ void EditorApp::shutdown() noexcept {
     mesh_library_.destroy();
     viewport_fbo_.destroy();
 
+    if (physics_world_) {
+        irige_physics_destroy(physics_world_);
+        physics_world_ = nullptr;
+    }
     if (ecs_play_snapshot_) {
         irige_ecs_destroy(ecs_play_snapshot_);
         ecs_play_snapshot_ = nullptr;
@@ -424,10 +441,17 @@ int EditorApp::api_set_node_transform(void* ctx, IrigeNodeId node_id, const Irig
     node->transform.rotation_deg = glm::vec3{transform->rotation_deg.x, transform->rotation_deg.y, transform->rotation_deg.z};
     node->transform.scale = glm::vec3{transform->scale.x, transform->scale.y, transform->scale.z};
 
-    if (node_id == self->scene_.camera_node_id()) {
+    if (node_id == self->scene_.camera_node_id() && !self->follow_camera_active_) {
         self->scene_.sync_to_camera(self->camera_);
     } else if (node_id == self->scene_.sun_node_id()) {
         self->scene_.sync_to_sun_from_node();
+    }
+    if (node->type == scene::NodeType::MeshInstance) {
+        self->colliders_dirty_ = true;
+    } else if (node->type == scene::NodeType::CharacterBody3D) {
+        node->character_state.position[0] = node->transform.position.x;
+        node->character_state.position[1] = node->transform.position.y;
+        node->character_state.position[2] = node->transform.position.z;
     }
     return 1;
 }
@@ -463,6 +487,45 @@ std::uint32_t EditorApp::api_spawn_swarm(void* ctx, std::uint32_t count) {
     self->scene_.swarm().entity_count = std::min(count, static_cast<std::uint32_t>(IRIGE_ECS_MAX_ENTITIES));
     self->respawn_swarm();
     return irige_ecs_count(self->ecs_world_);
+}
+
+int EditorApp::api_get_character_grounded(void* ctx, IrigeNodeId node_id) {
+    const auto* self = static_cast<const EditorApp*>(ctx);
+    if (!self) {
+        return 0;
+    }
+    const scene::SceneNode* node = self->scene_.find_node(node_id);
+    if (!node || node->type != scene::NodeType::CharacterBody3D) {
+        node = self->scene_.find_node(self->scene_.player_node_id());
+    }
+    if (!node || node->type != scene::NodeType::CharacterBody3D) {
+        return 0;
+    }
+    return node->character_state.is_grounded != 0 ? 1 : 0;
+}
+
+int EditorApp::api_apply_character_impulse(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse) {
+    auto* self = static_cast<EditorApp*>(ctx);
+    if (!self || !impulse) {
+        return 0;
+    }
+    if (!std::isfinite(impulse->x) || !std::isfinite(impulse->y) || !std::isfinite(impulse->z)) {
+        return 0;
+    }
+    scene::SceneNode* node = self->scene_.find_node(node_id);
+    if (!node || node->type != scene::NodeType::CharacterBody3D) {
+        node = self->scene_.find_node(self->scene_.player_node_id());
+    }
+    if (!node || node->type != scene::NodeType::CharacterBody3D) {
+        return 0;
+    }
+    node->character_state.velocity[0] += impulse->x;
+    node->character_state.velocity[1] += impulse->y;
+    node->character_state.velocity[2] += impulse->z;
+    if (impulse->y > 0.1f) {
+        node->character_state.is_grounded = 0u;
+    }
+    return 1;
 }
 
 void EditorApp::respawn_swarm() {
@@ -501,6 +564,7 @@ bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_p
     if (raw_path.empty()) {
         node.asset_path[0] = '\0';
         node.model_cache_idx = -1;
+        colliders_dirty_ = true;
         return true;
     }
 
@@ -512,6 +576,7 @@ bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_p
             (std::string_view(model_cache_[i].path) == resolved ||
              std::string_view(model_cache_[i].path) == raw_path)) {
             node.model_cache_idx = static_cast<int>(i);
+            colliders_dirty_ = true;
             return true;
         }
     }
@@ -544,6 +609,7 @@ bool EditorApp::assign_node_model(scene::SceneNode& node, std::string_view raw_p
     copy_cstr(slot.path, sizeof(slot.path), resolved);
     slot.loaded = true;
     node.model_cache_idx = free_idx;
+    colliders_dirty_ = true;
 
     char ok_buf[256];
     std::snprintf(ok_buf, sizeof(ok_buf),
@@ -598,7 +664,129 @@ void EditorApp::spawn_or_assign_model_from_browser(std::string_view raw_path) {
     }
 }
 
-void EditorApp::regenerate_terrain(bool ground_sample_pillar) {
+void EditorApp::sync_physics_colliders() noexcept {
+    if (!physics_world_) {
+        colliders_dirty_ = false;
+        return;
+    }
+    irige_physics_clear_colliders(physics_world_);
+
+    for (const scene::SceneNode& node : scene_.nodes()) {
+        if (!node.active || node.type != scene::NodeType::MeshInstance) {
+            continue;
+        }
+        const assets::GpuMeshModel* model = cached_model(node.model_cache_idx);
+        if (!model || !model->is_valid()) {
+            continue;
+        }
+
+        const glm::mat4 world_m = scene_.world_matrix(node.id);
+        const glm::vec3 local_center = (model->aabb_min + model->aabb_max) * 0.5f;
+        const glm::vec3 local_half = glm::max((model->aabb_max - model->aabb_min) * 0.5f, glm::vec3{0.02f});
+
+        const glm::vec3 c0{world_m[0]};
+        const glm::vec3 c1{world_m[1]};
+        const glm::vec3 c2{world_m[2]};
+        const float sx = std::max(glm::length(c0), 1e-4f);
+        const float sy = std::max(glm::length(c1), 1e-4f);
+        const float sz = std::max(glm::length(c2), 1e-4f);
+
+        const glm::vec3 world_center = glm::vec3(world_m * glm::vec4{local_center, 1.0f});
+        const glm::vec3 world_half{local_half.x * sx, local_half.y * sy, local_half.z * sz};
+        const float basis[9] = {
+            c0.x / sx, c0.y / sx, c0.z / sx,
+            c1.x / sy, c1.y / sy, c1.z / sy,
+            c2.x / sz, c2.y / sz, c2.z / sz,
+        };
+        irige_physics_add_obb_collider(physics_world_, &world_center.x, &world_half.x, basis);
+    }
+
+    irige_physics_rebuild_grid(physics_world_);
+    colliders_dirty_ = false;
+}
+
+scene::SceneNode* EditorApp::find_follow_character() noexcept {
+    if (scene::SceneNode* p = scene_.find_node(scene_.player_node_id())) {
+        if (p->active && p->type == scene::NodeType::CharacterBody3D && p->character.follow_camera) {
+            return p;
+        }
+    }
+    for (scene::SceneNode& node : scene_.nodes()) {
+        if (node.active && node.type == scene::NodeType::CharacterBody3D && node.character.follow_camera) {
+            return &node;
+        }
+    }
+    return nullptr;
+}
+
+void EditorApp::update_follow_camera_transform(
+    const scene::SceneNode& player,
+    float dt,
+    bool snap_immediate) noexcept {
+    const auto& ch = player.character;
+    const auto& ts = scene_.terrain();
+
+    const float yaw_rad = glm::radians(follow_yaw_deg_);
+    const float pitch_rad = glm::radians(follow_pitch_deg_);
+    const glm::vec3 cam_fwd = glm::normalize(glm::vec3{
+        std::cos(yaw_rad) * std::cos(pitch_rad),
+        std::sin(pitch_rad),
+        std::sin(yaw_rad) * std::cos(pitch_rad),
+    });
+    const glm::vec3 flat_fwd = glm::normalize(glm::vec3{std::cos(yaw_rad), 0.0f, std::sin(yaw_rad)});
+    const glm::vec3 flat_right = glm::normalize(glm::cross(flat_fwd, glm::vec3{0.0f, 1.0f, 0.0f}));
+
+    const glm::vec3 target_pivot =
+        player.transform.position +
+        glm::vec3{0.0f, ch.pivot_height, 0.0f} +
+        flat_right * ch.shoulder_offset;
+
+    const glm::vec3 arm_dir = -cam_fwd;
+    const float desired_arm = std::clamp(ch.arm_length, 1.5f, 24.0f);
+    const float safe_arm = irige_physics_raycast_spring_arm(
+        physics_world_,
+        &target_pivot.x,
+        &arm_dir.x,
+        desired_arm,
+        0.25f,
+        ts.world_size,
+        ts.max_height,
+        ts.seed,
+        ts.octaves);
+
+    if (snap_immediate) {
+        follow_pivot_pos_ = target_pivot;
+        follow_current_arm_ = safe_arm;
+    } else {
+        const float lag_alpha = 1.0f - std::exp(-std::max(1.0f, ch.lag_speed) * std::max(dt, 0.0f));
+        follow_pivot_pos_ = glm::mix(follow_pivot_pos_, target_pivot, lag_alpha);
+        if (safe_arm < follow_current_arm_) {
+            follow_current_arm_ = safe_arm;
+        } else {
+            follow_current_arm_ = glm::mix(follow_current_arm_, safe_arm, lag_alpha);
+        }
+    }
+
+    glm::vec3 cam_pos = follow_pivot_pos_ + arm_dir * follow_current_arm_;
+    const float ground_under_cam = sample_scene_terrain_height(scene_, cam_pos.x, cam_pos.z) + 0.35f;
+    if (cam_pos.y < ground_under_cam) {
+        cam_pos.y = ground_under_cam;
+    }
+
+    camera_.position = cam_pos;
+    camera_.yaw_deg = follow_yaw_deg_;
+    camera_.pitch_deg = follow_pitch_deg_;
+}
+
+void EditorApp::set_character_test_input(float forward, float right, bool sprint, bool jump) noexcept {
+    has_test_char_input_ = true;
+    test_char_fwd_ = forward;
+    test_char_right_ = right;
+    test_char_sprint_ = sprint;
+    test_char_jump_ = jump;
+}
+
+void EditorApp::regenerate_terrain(bool ground_starter_nodes) {
     const auto& ts = scene_.terrain();
     world::HighlandConfig cfg = world::make_highland_config(ts.quality, ts.seed);
     cfg.world_size = ts.world_size;
@@ -612,10 +800,18 @@ void EditorApp::regenerate_terrain(bool ground_sample_pillar) {
     if (ecs_world_) {
         irige_ecs_step(ecs_world_, 0.0f, ts.world_size * 0.45f, 0.0f, ts.world_size, ts.max_height, ts.seed);
     }
-    if (ground_sample_pillar) {
+    if (ground_starter_nodes) {
         if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
             pillar->transform.position.y = sample_scene_terrain_height(
                 scene_, pillar->transform.position.x, pillar->transform.position.z);
+        }
+        if (scene::SceneNode* player = scene_.find_node(scene_.player_node_id())) {
+            player->transform.position.y = sample_scene_terrain_height(
+                scene_, player->transform.position.x, player->transform.position.z);
+            player->character_state.position[0] = player->transform.position.x;
+            player->character_state.position[1] = player->transform.position.y;
+            player->character_state.position[2] = player->transform.position.z;
+            player->character_state.is_grounded = 1u;
         }
     }
 
@@ -637,8 +833,17 @@ void EditorApp::rebuild_scene_gpu_and_ecs() {
         node.model_cache_idx = -1;
         if (node.type == scene::NodeType::MeshInstance && node.asset_path[0] != '\0') {
             assign_node_model(node, node.asset_path);
+        } else if (node.type == scene::NodeType::CharacterBody3D) {
+            node.character_state.position[0] = node.transform.position.x;
+            node.character_state.position[1] = node.transform.position.y;
+            node.character_state.position[2] = node.transform.position.z;
+            node.character_state.velocity[0] = 0.0f;
+            node.character_state.velocity[1] = 0.0f;
+            node.character_state.velocity[2] = 0.0f;
         }
     }
+
+    sync_physics_colliders();
 
     script_host_.stop_all();
     script_host_.prune_missing_nodes(scene_);
@@ -696,6 +901,10 @@ bool EditorApp::new_scene() {
     if (scene::SceneNode* pillar = scene_.find_node(scene_.sample_pillar_node_id())) {
         pillar->transform.position.y = sample_scene_terrain_height(
             scene_, pillar->transform.position.x, pillar->transform.position.z);
+    }
+    if (scene::SceneNode* player = scene_.find_node(scene_.player_node_id())) {
+        player->transform.position.y = sample_scene_terrain_height(
+            scene_, player->transform.position.x, player->transform.position.z);
     }
     rebuild_scene_gpu_and_ecs();
     attach_default_example_scripts();
@@ -1023,6 +1232,38 @@ void EditorApp::enter_play_mode() {
         if (ecs_world_ && ecs_play_snapshot_) {
             irige_ecs_copy(ecs_play_snapshot_, ecs_world_);
         }
+
+        sync_physics_colliders();
+        for (scene::SceneNode& node : scene_.nodes()) {
+            if (node.type == scene::NodeType::CharacterBody3D) {
+                const float gh = sample_scene_terrain_height(
+                    scene_, node.transform.position.x, node.transform.position.z);
+                node.character_state.position[0] = node.transform.position.x;
+                node.character_state.position[1] = node.transform.position.y;
+                node.character_state.position[2] = node.transform.position.z;
+                node.character_state.velocity[0] = 0.0f;
+                node.character_state.velocity[1] = 0.0f;
+                node.character_state.velocity[2] = 0.0f;
+                node.character_state.floor_normal[0] = 0.0f;
+                node.character_state.floor_normal[1] = 1.0f;
+                node.character_state.floor_normal[2] = 0.0f;
+                node.character_state.coyote_timer = 0.0f;
+                node.character_state.is_grounded =
+                    (std::abs(node.transform.position.y - gh) <= 0.35f) ? 1u : 0u;
+                node.character_state.on_steep_slope = 0u;
+            }
+        }
+
+        if (const scene::SceneNode* follow = find_follow_character()) {
+            follow_camera_active_ = true;
+            follow_yaw_deg_ = -90.0f;
+            follow_pitch_deg_ = -18.0f;
+            focus_anim_active_ = false;
+            update_follow_camera_transform(*follow, 0.0f, true);
+        } else {
+            follow_camera_active_ = false;
+        }
+
         script_host_.start_all(scene_);
         sim_state_ = SimulationState::Playing;
         log_message(IRIGE_LOG_INFO, "[Simulation] Play started");
@@ -1050,6 +1291,14 @@ void EditorApp::stop_play_mode() {
         return;
     }
     script_host_.stop_all();
+    follow_camera_active_ = false;
+    viewport_looking_ = false;
+    has_test_char_input_ = false;
+    play_input_fwd_ = 0.0f;
+    play_input_right_ = 0.0f;
+    play_input_sprint_ = false;
+    play_input_jump_ = false;
+
     if (has_play_snapshot_) {
         scene_.restore_snapshot(play_snapshot_, camera_);
         has_play_snapshot_ = false;
@@ -1058,6 +1307,7 @@ void EditorApp::stop_play_mode() {
         irige_ecs_copy(ecs_world_, ecs_play_snapshot_);
         last_total_entities_ = irige_ecs_count(ecs_world_);
     }
+    sync_physics_colliders();
     for (const auto& node : scene_.nodes()) {
         script_host_.set_node_active(node.id, node.active, false, false);
     }
@@ -1510,6 +1760,41 @@ void EditorApp::draw_scene_tree_panel() {
                     sample_scene_terrain_height(scene_, pos_xz.x, pos_xz.z),
                     pos_xz.z,
                 };
+                colliders_dirty_ = true;
+            }
+        }
+        if (ImGui::MenuItem("CharacterBody3D")) {
+            create_with_type(scene::NodeType::CharacterBody3D, "Character");
+            if (scene::SceneNode* added = scene_.find_node(selected_node_id_)) {
+                glm::vec3 fwd = camera_.forward();
+                fwd.y = 0.0f;
+                if (glm::dot(fwd, fwd) > 1e-4f) {
+                    fwd = glm::normalize(fwd);
+                } else {
+                    fwd = glm::vec3{0.0f, 0.0f, -1.0f};
+                }
+                const glm::vec3 pos_xz = camera_.position + fwd * 12.0f;
+                const float ground_y = sample_scene_terrain_height(scene_, pos_xz.x, pos_xz.z);
+                added->transform.position = glm::vec3{pos_xz.x, ground_y, pos_xz.z};
+                added->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+                added->character_state.position[0] = pos_xz.x;
+                added->character_state.position[1] = ground_y;
+                added->character_state.position[2] = pos_xz.z;
+                added->character_state.floor_normal[0] = 0.0f;
+                added->character_state.floor_normal[1] = 1.0f;
+                added->character_state.floor_normal[2] = 0.0f;
+                added->character_state.is_grounded = 1u;
+
+                bool another_follow = false;
+                for (const auto& existing : scene_.nodes()) {
+                    if (existing.id != added->id &&
+                        existing.type == scene::NodeType::CharacterBody3D &&
+                        existing.character.follow_camera) {
+                        another_follow = true;
+                        break;
+                    }
+                }
+                added->character.follow_camera = !another_follow;
             }
         }
         ImGui::EndPopup();
@@ -1523,6 +1808,7 @@ void EditorApp::draw_scene_tree_panel() {
         if (scene_.remove_node(selected_node_id_)) {
             script_host_.prune_missing_nodes(scene_);
             selected_node_id_ = scene_.root_id();
+            colliders_dirty_ = true;
             mark_scene_dirty();
         }
     }
@@ -1561,6 +1847,9 @@ void EditorApp::draw_inspector_panel() {
     ImGui::SameLine();
     if (ImGui::Checkbox("Active", &node->active)) {
         script_host_.set_node_active(node->id, node->active, is_playing, is_paused);
+        if (node->type == scene::NodeType::MeshInstance) {
+            colliders_dirty_ = true;
+        }
         mark_scene_dirty();
     }
 
@@ -1583,6 +1872,13 @@ void EditorApp::draw_inspector_panel() {
                 scene_.sync_to_camera(camera_);
             } else if (node->id == scene_.sun_node_id()) {
                 scene_.sync_to_sun_from_node();
+            }
+            if (node->type == scene::NodeType::MeshInstance) {
+                colliders_dirty_ = true;
+            } else if (node->type == scene::NodeType::CharacterBody3D) {
+                node->character_state.position[0] = node->transform.position.x;
+                node->character_state.position[1] = node->transform.position.y;
+                node->character_state.position[2] = node->transform.position.z;
             }
             mark_scene_dirty();
         }
@@ -1780,6 +2076,67 @@ void EditorApp::draw_inspector_panel() {
         }
     }
 
+    if (node->type == scene::NodeType::CharacterBody3D) {
+        if (ImGui::CollapsingHeader("Character Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& ch = node->character;
+            bool ch_changed = false;
+            ch_changed |= ImGui::SliderFloat("Capsule Radius", &ch.capsule_radius, 0.25f, 1.25f, "%.2f m");
+            ch_changed |= ImGui::SliderFloat("Capsule Height", &ch.capsule_height, 1.00f, 3.20f, "%.2f m");
+            ch_changed |= ImGui::SliderFloat("Move Speed", &ch.move_speed, 1.5f, 20.0f, "%.1f m/s");
+            ch_changed |= ImGui::SliderFloat("Sprint Speed", &ch.sprint_speed, 3.0f, 30.0f, "%.1f m/s");
+            ch_changed |= ImGui::SliderFloat("Jump Velocity", &ch.jump_velocity, 2.0f, 20.0f, "%.1f m/s");
+            ch_changed |= ImGui::SliderFloat("Gravity", &ch.gravity, 5.0f, 45.0f, "%.1f m/s^2");
+            ch_changed |= ImGui::SliderFloat("Max Slope", &ch.max_slope_deg, 15.0f, 75.0f, "%.0f deg");
+            if (ImGui::Button("Ground To Terrain")) {
+                const float gh = sample_scene_terrain_height(
+                    scene_, node->transform.position.x, node->transform.position.z);
+                node->transform.position.y = gh;
+                node->character_state.position[0] = node->transform.position.x;
+                node->character_state.position[1] = gh;
+                node->character_state.position[2] = node->transform.position.z;
+                node->character_state.velocity[0] = 0.0f;
+                node->character_state.velocity[1] = 0.0f;
+                node->character_state.velocity[2] = 0.0f;
+                node->character_state.is_grounded = 1u;
+                node->character_state.on_steep_slope = 0u;
+                ch_changed = true;
+            }
+            if (ch_changed) {
+                mark_scene_dirty();
+            }
+            ImGui::TextColored(
+                theme::kTextMuted,
+                "Grounded: %s  |  Steep: %s  |  Vel: (%.1f, %.1f, %.1f)",
+                node->character_state.is_grounded != 0 ? "Yes" : "No",
+                node->character_state.on_steep_slope != 0 ? "Yes" : "No",
+                node->character_state.velocity[0],
+                node->character_state.velocity[1],
+                node->character_state.velocity[2]);
+        }
+
+        if (ImGui::CollapsingHeader("Spring-Arm Follow Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& ch = node->character;
+            bool cam_arm_changed = false;
+            cam_arm_changed |= ImGui::Checkbox("Follow In Play Mode", &ch.follow_camera);
+            cam_arm_changed |= ImGui::SliderFloat("Arm Length", &ch.arm_length, 2.0f, 18.0f, "%.1f m");
+            cam_arm_changed |= ImGui::SliderFloat("Pivot Height", &ch.pivot_height, 0.5f, 3.0f, "%.2f m");
+            cam_arm_changed |= ImGui::SliderFloat("Shoulder Offset", &ch.shoulder_offset, -1.5f, 1.5f, "%.2f m");
+            cam_arm_changed |= ImGui::SliderFloat("Camera Lag Speed", &ch.lag_speed, 1.0f, 24.0f, "%.1f");
+            if (cam_arm_changed) {
+                mark_scene_dirty();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Character Appearance", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool app_changed = false;
+            app_changed |= ImGui::ColorEdit3("Albedo Tint", &node->albedo_tint.x);
+            app_changed |= ImGui::Checkbox("Cast Shadows", &node->cast_shadows);
+            if (app_changed) {
+                mark_scene_dirty();
+            }
+        }
+    }
+
     if (ImGui::CollapsingHeader("Native Script", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (ImGui::Checkbox("Script Enabled", &node->script_enabled)) {
             script_host_.sync_node(node->id, node->script_path, node->script_enabled,
@@ -1822,6 +2179,10 @@ void EditorApp::draw_inspector_panel() {
 }
 
 void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_controls) {
+    if (physics_world_ && colliders_dirty_) {
+        sync_physics_colliders();
+    }
+
     while (timer.consume_fixed_step()) {
         const float fdt = static_cast<float>(timer.fixed_dt());
 
@@ -1856,11 +2217,11 @@ void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_contr
         }
 
         if (sim_state_ == SimulationState::Playing) {
+            const auto& ts = scene_.terrain();
+            const auto& sw = scene_.swarm();
             const scene::SceneNode* swarm_node = scene_.find_node(scene_.swarm_node_id());
             const bool swarm_active = !swarm_node || swarm_node->active;
             if (swarm_active && ecs_world_) {
-                const auto& ts = scene_.terrain();
-                const auto& sw = scene_.swarm();
                 irige_ecs_step(
                     ecs_world_,
                     fdt,
@@ -1870,7 +2231,93 @@ void EditorApp::step_simulation(core::FrameTimer& timer, bool allow_camera_contr
                     ts.max_height,
                     ts.seed);
             }
+
             script_host_.update_all(fdt);
+
+            if (physics_world_) {
+                const scene::SceneNode* follow_target = find_follow_character();
+                if (!follow_target && follow_camera_active_) {
+                    follow_camera_active_ = false;
+                }
+
+                const float yaw_rad = glm::radians(follow_yaw_deg_);
+                const glm::vec3 flat_fwd{std::cos(yaw_rad), 0.0f, std::sin(yaw_rad)};
+                const glm::vec3 flat_right = glm::normalize(glm::cross(flat_fwd, glm::vec3{0.0f, 1.0f, 0.0f}));
+
+                const float raw_fwd = has_test_char_input_ ? test_char_fwd_ : play_input_fwd_;
+                const float raw_right = has_test_char_input_ ? test_char_right_ : play_input_right_;
+                const bool raw_sprint = has_test_char_input_ ? test_char_sprint_ : play_input_sprint_;
+                const bool raw_jump = has_test_char_input_ ? test_char_jump_ : play_input_jump_;
+
+                glm::vec3 wish_dir = flat_fwd * raw_fwd + flat_right * raw_right;
+                const float wish_len_sq = glm::dot(wish_dir, wish_dir);
+                if (wish_len_sq > 1e-6f) {
+                    wish_dir *= (1.0f / std::sqrt(wish_len_sq));
+                }
+
+                for (scene::SceneNode& node : scene_.nodes()) {
+                    if (!node.active || node.type != scene::NodeType::CharacterBody3D) {
+                        continue;
+                    }
+                    const bool is_controlled =
+                        (follow_target && node.id == follow_target->id) ||
+                        (!follow_target && node.id == scene_.player_node_id());
+
+                    IrigeCharacterInput char_in{};
+                    if (is_controlled) {
+                        char_in.move_dir_xz[0] = wish_dir.x;
+                        char_in.move_dir_xz[1] = wish_dir.z;
+                        char_in.jump_pressed = raw_jump ? 1u : 0u;
+                        char_in.sprint = raw_sprint ? 1u : 0u;
+                    }
+                    char_in.dt = fdt;
+                    char_in.move_speed = node.character.move_speed;
+                    char_in.sprint_speed = node.character.sprint_speed;
+                    char_in.jump_velocity = node.character.jump_velocity;
+                    char_in.gravity = node.character.gravity;
+                    char_in.max_slope_deg = node.character.max_slope_deg;
+                    char_in.capsule_radius = node.character.capsule_radius;
+                    char_in.capsule_height = node.character.capsule_height;
+                    char_in.terrain_world_size = ts.world_size;
+                    char_in.terrain_max_height = ts.max_height;
+                    char_in.terrain_seed = ts.seed;
+                    char_in.terrain_octaves = ts.octaves;
+
+                    node.character_state.position[0] = node.transform.position.x;
+                    node.character_state.position[1] = node.transform.position.y;
+                    node.character_state.position[2] = node.transform.position.z;
+
+                    irige_physics_step_character(physics_world_, &char_in, &node.character_state);
+
+                    node.transform.position = glm::vec3{
+                        node.character_state.position[0],
+                        node.character_state.position[1],
+                        node.character_state.position[2],
+                    };
+
+                    if (is_controlled && wish_len_sq > 1e-4f) {
+                        const float target_yaw = glm::degrees(std::atan2(wish_dir.x, wish_dir.z));
+                        float diff = std::fmod(target_yaw - node.transform.rotation_deg.y, 360.0f);
+                        if (diff > 180.0f) {
+                            diff -= 360.0f;
+                        } else if (diff < -180.0f) {
+                            diff += 360.0f;
+                        }
+                        const float rot_alpha = 1.0f - std::exp(-12.0f * fdt);
+                        node.transform.rotation_deg.y += diff * rot_alpha;
+                    }
+                }
+
+                play_input_jump_ = false;
+                if (has_test_char_input_) {
+                    test_char_jump_ = false;
+                }
+
+                if (follow_camera_active_ && follow_target) {
+                    update_follow_camera_transform(*follow_target, fdt, false);
+                    scene_.sync_from_camera(camera_);
+                }
+            }
         }
     }
 }
@@ -1934,19 +2381,58 @@ void EditorApp::draw_viewport_panel_and_render(
         }
     }
 
+    const bool playing_follow = (sim_state_ == SimulationState::Playing && follow_camera_active_);
+    bool follow_orbit_moved = false;
+
     if (viewport_looking_) {
         const ImVec2 delta = io.MouseDelta;
         if (delta.x != 0.0f || delta.y != 0.0f) {
-            camera_.rotate(delta.x, delta.y);
-            scene_.sync_from_camera(camera_);
+            if (playing_follow) {
+                follow_yaw_deg_ += delta.x * camera_.mouse_sensitivity;
+                follow_pitch_deg_ = std::clamp(
+                    follow_pitch_deg_ - delta.y * camera_.mouse_sensitivity,
+                    -72.0f,
+                    35.0f);
+                follow_orbit_moved = true;
+            } else {
+                camera_.rotate(delta.x, delta.y);
+                scene_.sync_from_camera(camera_);
+            }
         }
     }
 
     if (canvas_hovered && !io.WantTextInput && !gizmo_blocking_nav && io.MouseWheel != 0.0f) {
-        camera_.adjust_fov(io.MouseWheel);
+        if (playing_follow) {
+            if (scene::SceneNode* follow = find_follow_character()) {
+                follow->character.arm_length = std::clamp(
+                    follow->character.arm_length - io.MouseWheel * 0.6f,
+                    2.0f,
+                    18.0f);
+                follow_orbit_moved = true;
+            }
+        } else {
+            camera_.adjust_fov(io.MouseWheel);
+        }
+    }
+
+    if (playing_follow && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        play_input_fwd_ = (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS ? 1.0f : 0.0f)
+                        - (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS ? 1.0f : 0.0f);
+        play_input_right_ = (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS ? 1.0f : 0.0f)
+                          - (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS ? 1.0f : 0.0f);
+        play_input_sprint_ = (glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS);
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+            play_input_jump_ = true;
+        }
+    } else if (playing_follow) {
+        play_input_fwd_ = 0.0f;
+        play_input_right_ = 0.0f;
+        play_input_sprint_ = false;
     }
 
     const bool viewport_hotkey_ready =
+        !playing_follow &&
         (vp_focused || canvas_hovered) &&
         !viewport_looking_ &&
         !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
@@ -1969,12 +2455,20 @@ void EditorApp::draw_viewport_panel_and_render(
     }
 
     const bool allow_camera_controls =
+        !playing_follow &&
         viewport_looking_ &&
         !io.WantTextInput &&
         !ImGui::IsAnyItemActive() &&
         !ImGuizmo::IsUsing();
 
     step_simulation(timer, allow_camera_controls);
+
+    if (follow_orbit_moved && sim_state_ == SimulationState::Playing && follow_camera_active_) {
+        if (const scene::SceneNode* follow = find_follow_character()) {
+            update_follow_camera_transform(*follow, 0.0f, false);
+            scene_.sync_from_camera(camera_);
+        }
+    }
 
     // Render directional shadow pass + PBR terrain + indirect ECS swarm + glTF PBR meshes (zero per-frame heap allocs)
     auto frame_slot = frame_arena.alloc_array<rhi::FrameUniforms>(1);
@@ -1999,6 +2493,51 @@ void EditorApp::draw_viewport_panel_and_render(
         const std::uint32_t total_entities = ecs_world_ ? irige_ecs_count(ecs_world_) : 0u;
         std::uint32_t visible_entities = 0u;
         std::uint32_t draw_calls = 0u;
+
+        // Pack active CharacterBody3D capsules into transient per-frame linear arena
+        std::span<IrigeInstanceData> char_color_instances;
+        std::span<IrigeInstanceData> char_shadow_instances;
+        std::span<rhi::DrawElementsIndirectCommand> char_cmd_scratch;
+        std::size_t char_color_count = 0u;
+        std::size_t char_shadow_count = 0u;
+        if (instanced_pass_.is_valid() && mesh_library_.is_valid()) {
+            std::size_t max_chars = 0u;
+            for (const auto& node : scene_.nodes()) {
+                if (node.active && node.type == scene::NodeType::CharacterBody3D) {
+                    ++max_chars;
+                }
+            }
+            if (max_chars > 0u) {
+                char_color_instances = frame_arena.alloc_array<IrigeInstanceData>(max_chars);
+                char_shadow_instances = frame_arena.alloc_array<IrigeInstanceData>(max_chars);
+                char_cmd_scratch = frame_arena.alloc_array<rhi::DrawElementsIndirectCommand>(
+                    rhi::InstancedPass::kMeshBuckets);
+                for (const auto& node : scene_.nodes()) {
+                    if (!node.active || node.type != scene::NodeType::CharacterBody3D) {
+                        continue;
+                    }
+                    const float rad_scale = std::max(node.character.capsule_radius, 0.1f) / 0.46f;
+                    const float h_scale = std::max(node.character.capsule_height, 0.4f) * 0.5f;
+                    const glm::mat4 inst_mat = glm::scale(
+                        scene_.world_matrix(node.id),
+                        glm::vec3{rad_scale, h_scale, rad_scale});
+
+                    IrigeInstanceData payload{};
+                    std::memcpy(payload.model, glm::value_ptr(inst_mat), sizeof(payload.model));
+                    payload.color_roughness[0] = node.albedo_tint.r;
+                    payload.color_roughness[1] = node.albedo_tint.g;
+                    payload.color_roughness[2] = node.albedo_tint.b;
+                    payload.color_roughness[3] = std::clamp(node.roughness_scale, 0.05f, 1.0f);
+
+                    if (char_color_count < char_color_instances.size()) {
+                        char_color_instances[char_color_count++] = payload;
+                    }
+                    if (node.cast_shadows && char_shadow_count < char_shadow_instances.size()) {
+                        char_shadow_instances[char_shadow_count++] = payload;
+                    }
+                }
+            }
+        }
 
         // 1. Directional Shadow Map Pass (texel-snapped orthographic projection)
         if (shadow_pass_.is_valid()) {
@@ -2062,6 +2601,14 @@ void EditorApp::draw_viewport_panel_and_render(
                         draw_calls += shadow_pass_.draw_model(*model, scene_.world_matrix(node.id));
                     }
                 }
+                if (char_shadow_count > 0u && !char_cmd_scratch.empty()) {
+                    draw_calls += shadow_pass_.draw_instanced_submesh(
+                        instanced_pass_,
+                        mesh_library_,
+                        0u,
+                        std::span<const IrigeInstanceData>{char_shadow_instances.data(), char_shadow_count},
+                        char_cmd_scratch);
+                }
                 shadow_pass_.end();
             }
         }
@@ -2120,6 +2667,14 @@ void EditorApp::draw_viewport_panel_and_render(
                 }
             }
         }
+        if (char_color_count > 0u && !char_cmd_scratch.empty()) {
+            draw_calls += instanced_pass_.render_submesh(
+                frame,
+                mesh_library_,
+                0u,
+                std::span<const IrigeInstanceData>{char_color_instances.data(), char_color_count},
+                char_cmd_scratch);
+        }
         viewport_fbo_.unbind();
 
         last_draw_calls_ = draw_calls;
@@ -2139,8 +2694,9 @@ void EditorApp::draw_viewport_panel_and_render(
     const ImVec2 rect_min = viewport_fbo_.is_valid() ? ImGui::GetItemRectMin() : canvas_min;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // 3D Transform Gizmo (ImGuizmo) when a transformable node is selected and not in RMB camera-fly
+    // 3D Transform Gizmo (ImGuizmo) when a transformable node is selected in Edit mode
     if (viewport_fbo_.is_valid() &&
+        sim_state_ == SimulationState::Stopped &&
         !viewport_looking_ &&
         selected_node_id_ != scene::kInvalidNodeId &&
         selected_node_id_ != scene_.root_id() &&
@@ -2201,6 +2757,13 @@ void EditorApp::draw_viewport_panel_and_render(
                     if (sel_node->id == scene_.sun_node_id()) {
                         scene_.sync_to_sun_from_node();
                     }
+                    if (sel_node->type == scene::NodeType::MeshInstance) {
+                        colliders_dirty_ = true;
+                    } else if (sel_node->type == scene::NodeType::CharacterBody3D) {
+                        sel_node->character_state.position[0] = sel_node->transform.position.x;
+                        sel_node->character_state.position[1] = sel_node->transform.position.y;
+                        sel_node->character_state.position[2] = sel_node->transform.position.z;
+                    }
                     mark_scene_dirty();
                 }
             }
@@ -2234,9 +2797,14 @@ void EditorApp::draw_viewport_panel_and_render(
         }
     }
 
-    const char* hint = viewport_looking_
-        ? "Looking (RMB)  |  WASD / Q / E Fly  |  Shift: Sprint"
-        : "RMB + WASD/Q/E: Fly  |  LMB: Pick  |  W/E/R: Gizmo  |  F: Frame";
+    const char* hint = nullptr;
+    if (playing_follow) {
+        hint = "Play Mode (Third-Person)  |  WASD: Move  |  Shift: Sprint  |  Space: Jump  |  RMB: Orbit  |  Wheel: Zoom";
+    } else if (viewport_looking_) {
+        hint = "Looking (RMB)  |  WASD / Q / E Fly  |  Shift: Sprint";
+    } else {
+        hint = "RMB + WASD/Q/E: Fly  |  LMB: Pick  |  W/E/R: Gizmo  |  F: Frame";
+    }
     const ImVec2 text_sz = ImGui::CalcTextSize(hint);
     const ImVec2 badge_min(rect_min.x + 10.0f, rect_min.y + 10.0f);
     const ImVec2 badge_max(badge_min.x + text_sz.x + 16.0f, badge_min.y + text_sz.y + 10.0f);

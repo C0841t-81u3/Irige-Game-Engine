@@ -97,6 +97,13 @@ public:
     void set_gizmo_snap(bool snap) noexcept { gizmo_snap_ = snap; }
     [[nodiscard]] bool gizmo_snap() const noexcept { return gizmo_snap_; }
 
+    // Stage 6: Rust Spatial-Hash Physics, CharacterBody3D & Spring-Arm Follow Camera
+    void sync_physics_colliders() noexcept;
+    void set_character_test_input(float forward, float right, bool sprint, bool jump) noexcept;
+    [[nodiscard]] bool is_follow_camera_active() const noexcept { return follow_camera_active_; }
+    [[nodiscard]] IrigePhysicsWorld* physics_world() noexcept { return physics_world_; }
+    [[nodiscard]] const IrigePhysicsWorld* physics_world() const noexcept { return physics_world_; }
+
     [[nodiscard]] scene::LocalBounds lookup_node_bounds(const scene::SceneNode& node) const noexcept;
     [[nodiscard]] scene::NodeId pick_viewport_point(
         glm::vec2 point_px,
@@ -140,7 +147,12 @@ private:
     void draw_scene_file_modals();
 
     void step_simulation(core::FrameTimer& timer, bool allow_camera_controls);
-    void regenerate_terrain(bool ground_sample_pillar = false);
+    void update_follow_camera_transform(
+        const scene::SceneNode& player,
+        float dt,
+        bool snap_immediate) noexcept;
+    [[nodiscard]] scene::SceneNode* find_follow_character() noexcept;
+    void regenerate_terrain(bool ground_starter_nodes = false);
     void rebuild_scene_gpu_and_ecs();
     void refresh_asset_browser();
     void refresh_scene_modal_files();
@@ -164,6 +176,8 @@ private:
     static void api_set_sun_angle(void* ctx, float angle_radians);
     static std::uint32_t api_get_entity_count(void* ctx);
     static std::uint32_t api_spawn_swarm(void* ctx, std::uint32_t count);
+    static int api_get_character_grounded(void* ctx, IrigeNodeId node_id);
+    static int api_apply_character_impulse(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse);
 
     GLFWwindow* window_{nullptr};
     rhi::IRenderer* renderer_{nullptr};
@@ -206,6 +220,25 @@ private:
 
     IrigeEcsWorld* ecs_world_{nullptr};
     IrigeEcsWorld* ecs_play_snapshot_{nullptr};
+    IrigePhysicsWorld* physics_world_{nullptr};
+    bool colliders_dirty_{true};
+
+    // Spring-arm follow camera & CharacterBody3D runtime input (Play mode)
+    bool follow_camera_active_{false};
+    float follow_yaw_deg_{-90.0f};
+    float follow_pitch_deg_{-18.0f};
+    glm::vec3 follow_pivot_pos_{0.0f};
+    float follow_current_arm_{6.0f};
+    float play_input_fwd_{0.0f};
+    float play_input_right_{0.0f};
+    bool play_input_sprint_{false};
+    bool play_input_jump_{false};
+    bool has_test_char_input_{false};
+    float test_char_fwd_{0.0f};
+    float test_char_right_{0.0f};
+    bool test_char_sprint_{false};
+    bool test_char_jump_{false};
+
     std::uint32_t last_draw_calls_{0};
     std::uint32_t last_visible_entities_{0};
     std::uint32_t last_total_entities_{0};
