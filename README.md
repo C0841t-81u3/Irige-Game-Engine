@@ -71,6 +71,19 @@ Irige combines three layers where each language plays to its strengths:
   - Parses `.glb` and `.gltf` scenes, bakes world node transforms, decodes embedded/external albedo (sRGB), tangent-space normal, and metallic-roughness RGBA8 mipmapped `Texture2D` assets via OpenGL 4.5 DSA, computes fallback area-weighted normals & Gram-Schmidt tangents, and uploads immutable GPU buffers.
   - Includes a built-in procedurally authored sample model (`assets/models/sample_pillar.glb`) instantiated on startup as `SamplePillar`, plus `+ Add Node -> MeshInstance (glTF)`, Asset Browser `.glb`/`.gltf` double-click/spawn, Material tint/scalar/shadow controls, and `SunLight` Shadow Settings.
 
+### Stage 5 Interactive 3D Gizmos, Picking, `.irige` Scenes & Project Manager
+- **Interactive 3D Transform Gizmos (`ImGuizmo`, `src/editor/`)**:
+  - Fetches `CedricGuillemet/ImGuizmo` into an isolated static target (`imguizmo`) with `SYSTEM` headers and draws **Translate (`W`)**, **Rotate (`E`)**, and **Scale (`R`)** handles directly over the 3D Viewport FBO.
+  - Top toolbar toggles (`Move [W]`, `Rotate [E]`, `Scale [R]`, `Local / World`, `Snap`) decompose world transforms back into local node transforms via parent inverse matrices (`YXZ` Euler order) and mark modified scenes dirty (`*` in window title) with **0 per-frame heap allocations**.
+- **3D Viewport Click-to-Pick & Framing (`src/scene/picking.*`)**:
+  - Screen-space ray unprojection (`screen_point_to_ray`) and fast Ray-vs-OBB picking using real glTF AABBs for `MeshInstance` nodes and proxy bounds for `SunLight`, `Camera3D`, `EntitySwarm`, and `Node3D`.
+  - Left-clicking inside the 3D Viewport selects the nearest hit node without fighting `ImGuizmo` handles; pressing `F` smoothly frames the editor camera on the selected node.
+- **Human-Readable `.irige` Scene Serialization (`src/scene/scene_serializer.*`)**:
+  - Godot `.tscn`-inspired text format (`[irige_scene format=1]`, `[camera]`, `[sun]`, `[terrain]`, `[swarm]`, `[node name="..." type="..." parent="..."]`) with starter scene at `assets/scenes/default.irige`.
+  - Menu bar (`File -> New Scene`, `Open Scene... [Ctrl+O]`, `Save Scene [Ctrl+S]`, `Save Scene As...`) and Asset Browser `[SCENE]` double-click re-sync GPU terrain, glTF models, and Rust ECS swarm on load.
+- **Godot-Style Project Manager (`src/editor/project_manager.*`, `src/main.cpp`)**:
+  - Startup & runtime switcher (`Project -> Project Manager...`) supporting 1-click **Starter Project**, **Create New Project** scaffolding (`project.irige`, `scenes/main.irige`, `assets/models/`, `scripts/`), **Open Existing Project**, recent-projects persistence, and CLI flags `--project <path>` / `--skip-project-manager`.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -78,7 +91,7 @@ Irige combines three layers where each language plays to its strengths:
 - **Rust toolchain** (`cargo` & `rustc` via [rustup](https://rustup.rs))
 - **C++20 / C11 compiler**: GCC 12+, Clang 15+, MSVC 2022+, or MinGW-w64
 
-CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, Dear ImGui (`docking`), `cgltf`, and `stb`.
+CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, Dear ImGui (`docking`), `ImGuizmo`, `cgltf`, and `stb`.
 
 > **Linux note:** Ensure X11/Wayland and OpenGL development headers are installed:
 > ```bash
@@ -112,11 +125,12 @@ ctest --test-dir build --output-on-failure
 
 Optional flags:
 ```bash
-./build/irige_engine --quality high
+./build/irige_engine --quality high --skip-project-manager
+./build/irige_engine --project /path/to/my_game
 ```
 
 ### Live Hot-Reload Workflow
-1. Launch the editor and click **Play** in the top toolbar (`SunLight` runs `rust_day_cycle` and `MainCamera` runs `cpp_camera_bob`).
+1. Launch the editor and open **Starter Project**, then click **Play** in the top toolbar (`SunLight` runs `rust_day_cycle` and `MainCamera` runs `cpp_camera_bob`).
 2. Edit either `examples/scripts/rust_day_cycle/src/lib.rs` or `examples/scripts/cpp_camera_bob/camera_bob.cpp`.
 3. Rebuild the scripts while the editor remains open:
    ```bash
@@ -125,16 +139,19 @@ Optional flags:
 4. Click **Reload Scripts** in the toolbar to immediately hot-swap the updated native library.
 
 ## Editor Controls
-- `Right-Click + Drag` (inside **3D Viewport**) — Look / orbit camera
-- `W A S D` + `E / Q` (with Viewport hovered/focused) — Fly navigation (`Shift` to sprint)
+- `Right-Click + Drag` (inside **3D Viewport**) — Look / orbit camera & unlock `W A S D` + `E / Q` fly navigation (`Shift` to sprint)
+- `Left-Click` (inside **3D Viewport**) — Pick 3D node / interact with `ImGuizmo` handles
+- `W` / `E` / `R` (when RMB is not held) — Switch Gizmo mode (`Move` / `Rotate` / `Scale`)
+- `F` (when Viewport focused) — Smoothly frame camera on selected node
 - `Scroll` (over **3D Viewport**) — Adjust camera FOV
-- `Left / Right Arrow` (with Viewport hovered/focused) — Rotate sun azimuth
+- `Left / Right Arrow` (while Viewport fly active) — Rotate sun azimuth
+- `Ctrl + S` / `Ctrl + O` — Save / Open `.irige` scene
 - `F1` — Toggle wireframe / shaded rendering
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 5:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
-- **Stage 6:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 6:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
+- **Stage 7:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
