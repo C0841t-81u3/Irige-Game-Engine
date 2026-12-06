@@ -11,6 +11,7 @@
 #include "assets/skeleton.hpp"
 #include "core/arena.hpp"
 #include "core/profiler.hpp"
+#include "core/service_registry.hpp"
 #include "irige/script_api.h"
 #include "rhi/bone_palette_buffer.hpp"
 #include "rhi/framebuffer.hpp"
@@ -66,6 +67,7 @@ public:
 
     bool init(const RenderPipelineInitDesc& desc);
     void shutdown() noexcept;
+    void register_services(core::EngineServiceRegistry& registry) noexcept;
 
     void set_project_paths(
         const std::filesystem::path& project_root,
@@ -218,6 +220,9 @@ private:
     TextureCompressionCaps compression_caps_{};
     TextureBudgetConfig texture_budget_{};
     assets::AssetStreamer asset_streamer_{};
+    core::EngineServiceRegistry* bound_registry_{nullptr};
+    core::ServiceAdapter<assets::AssetStreamer, &assets::AssetStreamer::shutdown> streaming_service_{};
+    core::ServiceAdapter<RenderPipeline, &RenderPipeline::shutdown> render_service_{};
     std::array<CachedModelAsset, kMaxModelAssets> model_cache_{};
     runtime::EngineRuntime* active_upload_runtime_{nullptr};
 

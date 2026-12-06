@@ -291,11 +291,17 @@ set(IRIGE_RUNTIME_SOURCES
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp
     src/rhi/render_pipeline.cpp
+    src/rhi/render_pipeline_assets.cpp
+    src/rhi/render_pipeline_passes.cpp
     src/rhi/renderer.cpp
     src/rhi/shader_utils.cpp
     src/rhi/shadow_pass.cpp
     src/rhi/texture.cpp
     src/runtime/engine_runtime.cpp
+    src/runtime/runtime_animation.cpp
+    src/runtime/runtime_character_controller.cpp
+    src/runtime/runtime_scripts_bridge.cpp
+    src/runtime/runtime_simulation.cpp
     src/scene/picking.cpp
     src/scene/project_manifest.cpp
     src/scene/scene.cpp

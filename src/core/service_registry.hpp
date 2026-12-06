@@ -98,6 +98,27 @@ public:
         return (slot < by_id_.size()) ? by_id_[slot] : nullptr;
     }
 
+    void unregister_service(EngineServiceId id) noexcept {
+        const auto slot = static_cast<std::size_t>(id);
+        if (slot >= by_id_.size()) {
+            return;
+        }
+        IService* target = by_id_[slot];
+        by_id_[slot] = nullptr;
+        if (!target) {
+            return;
+        }
+        for (std::size_t i = 0u; i < count_; ++i) {
+            if (ordered_[i] == target) {
+                for (std::size_t j = i; j + 1u < count_; ++j) {
+                    ordered_[j] = ordered_[j + 1u];
+                }
+                ordered_[--count_] = nullptr;
+                break;
+            }
+        }
+    }
+
     [[nodiscard]] std::size_t service_count() const noexcept { return count_; }
 
     [[nodiscard]] IService* service_at(std::size_t index) const noexcept {
