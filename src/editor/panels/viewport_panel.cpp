@@ -84,11 +84,13 @@ void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, co
         ctx.selected_node_id == scene::kInvalidNodeId ||
         ctx.selected_node_id == scene.root_id() ||
         ctx.selected_node_id == scene.camera_node_id()) {
+        gizmo_modified_ = false;
         return;
     }
 
     scene::SceneNode* sel_node = scene.find_node(ctx.selected_node_id);
     if (!sel_node) {
+        gizmo_modified_ = false;
         return;
     }
 
@@ -158,6 +160,14 @@ void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, co
             sel_node->character_state.position[2] = sel_node->transform.position.z;
         }
         ctx.mark_scene_dirty();
+        gizmo_modified_ = true;
+        gizmo_undo_label_ = (ctx.gizmo_op == GizmoOperation::Translate)
+            ? "Gizmo Translate"
+            : ((ctx.gizmo_op == GizmoOperation::Rotate) ? "Gizmo Rotate" : "Gizmo Scale");
+    }
+    if (gizmo_modified_ && !ImGuizmo::IsUsing()) {
+        ctx.record_undo(gizmo_undo_label_);
+        gizmo_modified_ = false;
     }
 }
 

@@ -100,7 +100,7 @@ void SceneTreePanel::draw(EditorContext& ctx) {
             ? ctx.selected_node_id
             : scene.root_id();
 
-        auto create_with_type = [&](scene::NodeType type, const char* prefix) {
+        auto create_with_type = [&](scene::NodeType type, const char* prefix) -> bool {
             char name_buf[64];
             std::snprintf(name_buf, sizeof(name_buf), "%s_%u", prefix, ctx.added_node_counter++);
             const scene::NodeId created = scene.add_node(name_buf, type, parent);
@@ -110,60 +110,73 @@ void SceneTreePanel::draw(EditorContext& ctx) {
                 char log_buf[128];
                 std::snprintf(log_buf, sizeof(log_buf), "[Scene] Added node '%s'", name_buf);
                 ctx.log_message(IRIGE_LOG_INFO, log_buf);
-            } else {
-                ctx.log_message(IRIGE_LOG_WARN, "[Scene] Maximum node capacity reached");
+                return true;
             }
+            ctx.log_message(IRIGE_LOG_WARN, "[Scene] Maximum node capacity reached");
+            return false;
         };
 
         if (ImGui::MenuItem("Node3D (Empty)")) {
-            create_with_type(scene::NodeType::Empty, "Node3D");
+            if (create_with_type(scene::NodeType::Empty, "Node3D")) {
+                ctx.record_undo("Add Node3D");
+            }
         }
         if (ImGui::MenuItem("Camera3D")) {
-            create_with_type(scene::NodeType::Camera, "Camera");
+            if (create_with_type(scene::NodeType::Camera, "Camera")) {
+                ctx.record_undo("Add Camera3D");
+            }
         }
         if (ImGui::MenuItem("DirectionalLight")) {
-            create_with_type(scene::NodeType::DirectionalLight, "Light");
+            if (create_with_type(scene::NodeType::DirectionalLight, "Light")) {
+                ctx.record_undo("Add Light");
+            }
         }
         if (ImGui::MenuItem("MeshInstance (glTF)")) {
-            create_with_type(scene::NodeType::MeshInstance, "Mesh");
-            if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
-                added->transform.position = ctx.spawn_position_ahead(22.0f);
-                ctx.runtime->mark_colliders_dirty();
+            if (create_with_type(scene::NodeType::MeshInstance, "Mesh")) {
+                if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
+                    added->transform.position = ctx.spawn_position_ahead(22.0f);
+                    ctx.runtime->mark_colliders_dirty();
+                }
+                ctx.record_undo("Add MeshInstance");
             }
         }
         if (ImGui::MenuItem("CharacterBody3D")) {
-            create_with_type(scene::NodeType::CharacterBody3D, "Character");
-            if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
-                const glm::vec3 pos = ctx.spawn_position_ahead(12.0f);
-                added->transform.position = pos;
-                added->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
-                added->character_state.position[0] = pos.x;
-                added->character_state.position[1] = pos.y;
-                added->character_state.position[2] = pos.z;
-                added->character_state.floor_normal[0] = 0.0f;
-                added->character_state.floor_normal[1] = 1.0f;
-                added->character_state.floor_normal[2] = 0.0f;
-                added->character_state.is_grounded = 1u;
+            if (create_with_type(scene::NodeType::CharacterBody3D, "Character")) {
+                if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
+                    const glm::vec3 pos = ctx.spawn_position_ahead(12.0f);
+                    added->transform.position = pos;
+                    added->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+                    added->character_state.position[0] = pos.x;
+                    added->character_state.position[1] = pos.y;
+                    added->character_state.position[2] = pos.z;
+                    added->character_state.floor_normal[0] = 0.0f;
+                    added->character_state.floor_normal[1] = 1.0f;
+                    added->character_state.floor_normal[2] = 0.0f;
+                    added->character_state.is_grounded = 1u;
 
-                bool another_follow = false;
-                for (const auto& existing : scene.nodes()) {
-                    if (existing.id != added->id &&
-                        existing.type == scene::NodeType::CharacterBody3D &&
-                        existing.character.follow_camera) {
-                        another_follow = true;
-                        break;
+                    bool another_follow = false;
+                    for (const auto& existing : scene.nodes()) {
+                        if (existing.id != added->id &&
+                            existing.type == scene::NodeType::CharacterBody3D &&
+                            existing.character.follow_camera) {
+                            another_follow = true;
+                            break;
+                        }
                     }
+                    added->character.follow_camera = !another_follow;
                 }
-                added->character.follow_camera = !another_follow;
+                ctx.record_undo("Add CharacterBody3D");
             }
         }
         if (ImGui::MenuItem("AudioSource3D")) {
-            create_with_type(scene::NodeType::AudioSource3D, "AudioSource");
-            if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
-                added->transform.position = ctx.spawn_position_ahead(12.0f, 2.0f);
-                scene::Scene::set_node_audio(*added, "assets/audio/beacon_chime.wav");
-                added->audio.spatialized = true;
-                ctx.runtime->sync_audio_source(*added);
+            if (create_with_type(scene::NodeType::AudioSource3D, "AudioSource")) {
+                if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
+                    added->transform.position = ctx.spawn_position_ahead(12.0f, 2.0f);
+                    scene::Scene::set_node_audio(*added, "assets/audio/beacon_chime.wav");
+                    added->audio.spatialized = true;
+                    ctx.runtime->sync_audio_source(*added);
+                }
+                ctx.record_undo("Add AudioSource3D");
             }
         }
         ImGui::EndPopup();
@@ -180,6 +193,7 @@ void SceneTreePanel::draw(EditorContext& ctx) {
             ctx.selected_node_id = scene.root_id();
             ctx.runtime->mark_colliders_dirty();
             ctx.mark_scene_dirty();
+            ctx.record_undo("Remove Node");
         }
     }
     ImGui::EndDisabled();

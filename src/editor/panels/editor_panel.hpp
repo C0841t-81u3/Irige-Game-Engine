@@ -56,6 +56,8 @@ struct EditorContext {
     bool (*load_scene_fn)(void* user, const std::filesystem::path& path){nullptr};
     void (*log_message_fn)(void* user, IrigeLogLevel level, const char* msg) noexcept{nullptr};
     void (*refresh_assets_fn)(void* user){nullptr};
+    void (*record_undo_fn)(void* user, const char* label) noexcept{nullptr};
+    void (*mark_continuous_edit_fn)(void* user, const char* label) noexcept{nullptr};
 
     void mark_scene_dirty() noexcept {
         if (!scene_dirty) {
@@ -63,6 +65,18 @@ struct EditorContext {
         }
         if (mark_scene_dirty_fn) {
             mark_scene_dirty_fn(actions_user_data);
+        }
+    }
+
+    void record_undo(const char* label) const noexcept {
+        if (record_undo_fn) {
+            record_undo_fn(actions_user_data, label);
+        }
+    }
+
+    void mark_continuous_edit(const char* label) const noexcept {
+        if (mark_continuous_edit_fn) {
+            mark_continuous_edit_fn(actions_user_data, label);
         }
     }
 

@@ -150,6 +150,7 @@ void AssetConsolePanel::spawn_or_assign_model(EditorContext& ctx, std::string_vi
                 sel->type == scene::NodeType::CharacterBody3D)) {
         if (ctx.assign_node_model(*sel, raw_path)) {
             ctx.mark_scene_dirty();
+            ctx.record_undo("Assign Model");
         }
         return;
     }
@@ -171,6 +172,7 @@ void AssetConsolePanel::spawn_or_assign_model(EditorContext& ctx, std::string_vi
         ctx.assign_node_model(*node, raw_path);
         ctx.selected_node_id = created;
         ctx.mark_scene_dirty();
+        ctx.record_undo("Spawn Model");
     }
 }
 
@@ -184,6 +186,7 @@ void AssetConsolePanel::spawn_or_assign_audio(EditorContext& ctx, std::string_vi
         scene::Scene::set_node_audio(*sel, raw_path);
         ctx.runtime->sync_audio_source(*sel);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Assign Audio");
         return;
     }
 
@@ -205,6 +208,7 @@ void AssetConsolePanel::spawn_or_assign_audio(EditorContext& ctx, std::string_vi
         ctx.runtime->sync_audio_source(*node);
         ctx.selected_node_id = created;
         ctx.mark_scene_dirty();
+        ctx.record_undo("Spawn Audio");
     }
 }
 
@@ -290,20 +294,26 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
     const bool has_selected_audio =
         has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_audio_file;
 
-    ImGui::BeginDisabled(!has_selected_lib || ctx.selected_node_id == scene::kInvalidNodeId);
-    if (ImGui::Button("Attach Script")) {
-        const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
+    auto attach_script_to_selected = [&](std::string_view script_path) {
         if (scene::SceneNode* target = scene.find_node(ctx.selected_node_id)) {
-            scene::Scene::set_node_script(*target, entry.full_path);
+            scene::Scene::set_node_script(*target, script_path);
             const bool is_sim_active =
-                (sim_state == runtime::SimulationState::Playing || sim_state == runtime::SimulationState::Paused);
+                (sim_state == runtime::SimulationState::Playing ||
+                 sim_state == runtime::SimulationState::Paused);
             host.sync_node(target->id, target->script_path, target->script_enabled,
                            is_sim_active && target->active, target->active);
             if (sim_state == runtime::SimulationState::Paused) {
                 host.pause_all();
             }
             ctx.mark_scene_dirty();
+            ctx.record_undo("Attach Script");
         }
+    };
+
+    ImGui::BeginDisabled(!has_selected_lib || ctx.selected_node_id == scene::kInvalidNodeId);
+    if (ImGui::Button("Attach Script")) {
+        const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
+        attach_script_to_selected(entry.full_path);
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -387,18 +397,7 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
                     refresh_assets();
                     break;
                 } else if (entry.is_script_library && ctx.selected_node_id != scene::kInvalidNodeId) {
-                    if (scene::SceneNode* target = scene.find_node(ctx.selected_node_id)) {
-                        scene::Scene::set_node_script(*target, entry.full_path);
-                        const bool is_sim_active =
-                            (sim_state == runtime::SimulationState::Playing ||
-                             sim_state == runtime::SimulationState::Paused);
-                        host.sync_node(target->id, target->script_path, target->script_enabled,
-                                       is_sim_active && target->active, target->active);
-                        if (sim_state == runtime::SimulationState::Paused) {
-                            host.pause_all();
-                        }
-                        ctx.mark_scene_dirty();
-                    }
+                    attach_script_to_selected(entry.full_path);
                 } else if (entry.is_model_asset) {
                     spawn_or_assign_model(ctx, entry.full_path);
                 } else if (entry.is_scene_file) {

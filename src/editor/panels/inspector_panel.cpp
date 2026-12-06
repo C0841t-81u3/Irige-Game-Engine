@@ -43,12 +43,14 @@ const assets::GpuMeshModel* draw_model_assignment_controls(
     if (enter_model || ImGui::Button("Load / Apply Model")) {
         if (ctx.assign_node_model(node, node.asset_path)) {
             ctx.mark_scene_dirty();
+            ctx.record_undo("Assign Model");
         }
     }
     ImGui::SameLine();
     if (ImGui::Button("Clear Model")) {
         ctx.assign_node_model(node, "");
         ctx.mark_scene_dirty();
+        ctx.record_undo("Clear Model");
     }
 
     const assets::GpuMeshModel* model =
@@ -98,6 +100,7 @@ void InspectorPanel::draw_transform_section(EditorContext& ctx, scene::SceneNode
             node.character_state.position[2] = node.transform.position.z;
         }
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Transform");
     }
 }
 
@@ -106,12 +109,16 @@ void InspectorPanel::draw_camera_section(EditorContext& ctx) {
         return;
     }
     auto& cam = ctx.runtime->camera();
-    bool cam_changed = false;
-    cam_changed |= ImGui::SliderFloat("FOV (deg)", &cam.fov_deg, 25.0f, 90.0f, "%.1f");
-    cam_changed |= ImGui::SliderFloat("Fly Speed", &cam.move_speed, 5.0f, 120.0f, "%.1f");
-    cam_changed |= ImGui::Checkbox("Clamp Above Terrain", &cam.clamp_to_terrain);
-    if (cam_changed) {
+    bool cont_changed = false;
+    cont_changed |= ImGui::SliderFloat("FOV (deg)", &cam.fov_deg, 25.0f, 90.0f, "%.1f");
+    cont_changed |= ImGui::SliderFloat("Fly Speed", &cam.move_speed, 5.0f, 120.0f, "%.1f");
+    if (cont_changed) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Camera");
+    }
+    if (ImGui::Checkbox("Clamp Above Terrain", &cam.clamp_to_terrain)) {
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Camera");
     }
 }
 
@@ -135,13 +142,14 @@ void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node
         sun_changed |= ImGui::SliderFloat("Fog Density", &sun.fog_density, 0.0f, 0.02f, "%.5f");
         if (sun_changed) {
             ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit SunLight");
         }
     }
 
     if (ImGui::CollapsingHeader("Shadow Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& sun = scene.sun();
-        bool sh_changed = false;
-        sh_changed |= ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
+        bool sh_discrete = false;
+        sh_discrete |= ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
         static const char* kResLabels[] = {"1024 x 1024", "2048 x 2048", "4096 x 4096"};
         static constexpr std::uint32_t kResValues[] = {1024u, 2048u, 4096u};
         int res_idx = (sun.shadow_resolution <= 1024u) ? 0 : (sun.shadow_resolution <= 2048u ? 1 : 2);
@@ -150,12 +158,18 @@ void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node
             if (ctx.pipeline) {
                 ctx.pipeline->resize_shadow_map(static_cast<int>(sun.shadow_resolution));
             }
-            sh_changed = true;
+            sh_discrete = true;
         }
-        sh_changed |= ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
-        sh_changed |= ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
-        if (sh_changed) {
+        if (sh_discrete) {
             ctx.mark_scene_dirty();
+            ctx.record_undo("Edit Shadows");
+        }
+        bool sh_cont = false;
+        sh_cont |= ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
+        sh_cont |= ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
+        if (sh_cont) {
+            ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit Shadows");
         }
         if (ctx.pipeline) {
             const auto& sp = ctx.pipeline->shadow_pass();
@@ -184,7 +198,8 @@ void InspectorPanel::draw_terrain_section(EditorContext& ctx) {
     int quality_idx = static_cast<int>(ts.quality);
     if (ImGui::Combo("Quality", &quality_idx, kQualityItems, 4)) {
         ts.quality = static_cast<rhi::QualityPreset>(quality_idx);
-        terrain_changed = true;
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Terrain");
     }
     terrain_changed |= ImGui::DragFloat("World Size", &ts.world_size, 2.0f, 64.0f, 1024.0f, "%.0f m");
     terrain_changed |= ImGui::SliderFloat("Max Height", &ts.max_height, 4.0f, 140.0f, "%.1f m");
@@ -198,6 +213,7 @@ void InspectorPanel::draw_terrain_section(EditorContext& ctx) {
     }
     if (terrain_changed) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Terrain");
     }
 
     if (ImGui::Button("Regenerate", ImVec2(-FLT_MIN, 0.0f))) {
@@ -224,24 +240,28 @@ void InspectorPanel::draw_swarm_section(EditorContext& ctx) {
         sw.entity_count = static_cast<std::uint32_t>(std::max(0, count_i));
         ctx.runtime->respawn_swarm();
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Swarm");
     }
 
     if (ImGui::Button("1K")) {
         sw.entity_count = 1000u;
         ctx.runtime->respawn_swarm();
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Swarm");
     }
     ImGui::SameLine();
     if (ImGui::Button("5K")) {
         sw.entity_count = 5000u;
         ctx.runtime->respawn_swarm();
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Swarm");
     }
     ImGui::SameLine();
     if (ImGui::Button("10K")) {
         sw.entity_count = 10000u;
         ctx.runtime->respawn_swarm();
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Swarm");
     }
     ImGui::SameLine();
     if (ImGui::Button("Respawn")) {
@@ -250,9 +270,11 @@ void InspectorPanel::draw_swarm_section(EditorContext& ctx) {
 
     if (ImGui::Checkbox("Frustum Culling", &sw.frustum_culling)) {
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Swarm");
     }
     if (ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx")) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Swarm");
     }
 
     const rhi::RenderStats stats = ctx.pipeline ? ctx.pipeline->last_stats() : rhi::RenderStats{};
@@ -279,13 +301,17 @@ void InspectorPanel::draw_mesh_section(EditorContext& ctx, scene::SceneNode& nod
         "No valid glTF model loaded.",
         theme::kWarnAmber);
 
-    bool mat_changed = false;
-    mat_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
-    mat_changed |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
-    mat_changed |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
-    mat_changed |= ImGui::Checkbox("Cast Shadows", &node.cast_shadows);
-    if (mat_changed) {
+    bool mat_cont = false;
+    mat_cont |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
+    mat_cont |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
+    mat_cont |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
+    if (mat_cont) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Material");
+    }
+    if (ImGui::Checkbox("Cast Shadows", &node.cast_shadows)) {
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Material");
     }
     draw_model_metrics(model);
 }
@@ -293,14 +319,18 @@ void InspectorPanel::draw_mesh_section(EditorContext& ctx, scene::SceneNode& nod
 void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode& node) {
     if (ImGui::CollapsingHeader("Character Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& ch = node.character;
-        bool ch_changed = false;
-        ch_changed |= ImGui::SliderFloat("Capsule Radius", &ch.capsule_radius, 0.25f, 1.25f, "%.2f m");
-        ch_changed |= ImGui::SliderFloat("Capsule Height", &ch.capsule_height, 1.00f, 3.20f, "%.2f m");
-        ch_changed |= ImGui::SliderFloat("Move Speed", &ch.move_speed, 1.5f, 20.0f, "%.1f m/s");
-        ch_changed |= ImGui::SliderFloat("Sprint Speed", &ch.sprint_speed, 3.0f, 30.0f, "%.1f m/s");
-        ch_changed |= ImGui::SliderFloat("Jump Velocity", &ch.jump_velocity, 2.0f, 20.0f, "%.1f m/s");
-        ch_changed |= ImGui::SliderFloat("Gravity", &ch.gravity, 5.0f, 45.0f, "%.1f m/s^2");
-        ch_changed |= ImGui::SliderFloat("Max Slope", &ch.max_slope_deg, 15.0f, 75.0f, "%.0f deg");
+        bool ch_cont = false;
+        ch_cont |= ImGui::SliderFloat("Capsule Radius", &ch.capsule_radius, 0.25f, 1.25f, "%.2f m");
+        ch_cont |= ImGui::SliderFloat("Capsule Height", &ch.capsule_height, 1.00f, 3.20f, "%.2f m");
+        ch_cont |= ImGui::SliderFloat("Move Speed", &ch.move_speed, 1.5f, 20.0f, "%.1f m/s");
+        ch_cont |= ImGui::SliderFloat("Sprint Speed", &ch.sprint_speed, 3.0f, 30.0f, "%.1f m/s");
+        ch_cont |= ImGui::SliderFloat("Jump Velocity", &ch.jump_velocity, 2.0f, 20.0f, "%.1f m/s");
+        ch_cont |= ImGui::SliderFloat("Gravity", &ch.gravity, 5.0f, 45.0f, "%.1f m/s^2");
+        ch_cont |= ImGui::SliderFloat("Max Slope", &ch.max_slope_deg, 15.0f, 75.0f, "%.0f deg");
+        if (ch_cont) {
+            ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit Character");
+        }
         if (ImGui::Button("Ground To Terrain")) {
             const float gh = ctx.runtime->sample_terrain_height(
                 node.transform.position.x, node.transform.position.z);
@@ -313,10 +343,8 @@ void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode
             node.character_state.velocity[2] = 0.0f;
             node.character_state.is_grounded = 1u;
             node.character_state.on_steep_slope = 0u;
-            ch_changed = true;
-        }
-        if (ch_changed) {
             ctx.mark_scene_dirty();
+            ctx.record_undo("Ground Character");
         }
         ImGui::TextColored(
             theme::kTextMuted,
@@ -330,14 +358,18 @@ void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode
 
     if (ImGui::CollapsingHeader("Spring-Arm Follow Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& ch = node.character;
-        bool cam_arm_changed = false;
-        cam_arm_changed |= ImGui::Checkbox("Follow In Play Mode", &ch.follow_camera);
-        cam_arm_changed |= ImGui::SliderFloat("Arm Length", &ch.arm_length, 2.0f, 18.0f, "%.1f m");
-        cam_arm_changed |= ImGui::SliderFloat("Pivot Height", &ch.pivot_height, 0.5f, 3.0f, "%.2f m");
-        cam_arm_changed |= ImGui::SliderFloat("Shoulder Offset", &ch.shoulder_offset, -1.5f, 1.5f, "%.2f m");
-        cam_arm_changed |= ImGui::SliderFloat("Camera Lag Speed", &ch.lag_speed, 1.0f, 24.0f, "%.1f");
-        if (cam_arm_changed) {
+        if (ImGui::Checkbox("Follow In Play Mode", &ch.follow_camera)) {
             ctx.mark_scene_dirty();
+            ctx.record_undo("Edit Camera Arm");
+        }
+        bool cam_arm_cont = false;
+        cam_arm_cont |= ImGui::SliderFloat("Arm Length", &ch.arm_length, 2.0f, 18.0f, "%.1f m");
+        cam_arm_cont |= ImGui::SliderFloat("Pivot Height", &ch.pivot_height, 0.5f, 3.0f, "%.2f m");
+        cam_arm_cont |= ImGui::SliderFloat("Shoulder Offset", &ch.shoulder_offset, -1.5f, 1.5f, "%.2f m");
+        cam_arm_cont |= ImGui::SliderFloat("Camera Lag Speed", &ch.lag_speed, 1.0f, 24.0f, "%.1f");
+        if (cam_arm_cont) {
+            ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit Camera Arm");
         }
     }
 
@@ -349,15 +381,19 @@ void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode
             "Using fallback procedural capsule mesh.",
             theme::kTextMuted);
 
-        bool app_changed = false;
-        app_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
+        bool app_cont = false;
+        app_cont |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
         if (model) {
-            app_changed |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
+            app_cont |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
         }
-        app_changed |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
-        app_changed |= ImGui::Checkbox("Cast Shadows", &node.cast_shadows);
-        if (app_changed) {
+        app_cont |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
+        if (app_cont) {
             ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit Appearance");
+        }
+        if (ImGui::Checkbox("Cast Shadows", &node.cast_shadows)) {
+            ctx.mark_scene_dirty();
+            ctx.record_undo("Edit Appearance");
         }
         draw_model_metrics(model);
     }
@@ -403,25 +439,30 @@ void InspectorPanel::draw_animation_section(
             static_cast<int>(skeleton.clips.size()))) {
         ctx.runtime->play_node_animation(node.id, selected_clip, node.animation.crossfade_duration);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Change Animation Clip");
     }
 
     if (ImGui::Button(node.animation.playing ? "Pause##AnimPlay" : "Play##AnimPlay")) {
         node.animation.playing = !node.animation.playing;
         ctx.runtime->sync_node_animation(node);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Animation");
     }
     ImGui::SameLine();
     if (ImGui::Checkbox("Loop##AnimLoop", &node.animation.looping)) {
         ctx.runtime->sync_node_animation(node);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Animation");
     }
 
     if (ImGui::SliderFloat("Speed", &node.animation.playback_speed, 0.1f, 3.0f, "%.2fx")) {
         ctx.runtime->sync_node_animation(node);
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Animation");
     }
     if (ImGui::SliderFloat("Crossfade", &node.animation.crossfade_duration, 0.0f, 1.0f, "%.2f s")) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Animation");
     }
 
     const animation::AnimationPlayer* ap = ctx.runtime->find_animation_player(node.id);
@@ -468,29 +509,37 @@ void InspectorPanel::draw_audio_section(EditorContext& ctx, scene::SceneNode& no
     if (enter_clip || ImGui::Button("Load / Apply")) {
         ctx.runtime->sync_audio_source(node);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Assign Audio");
     }
     ImGui::SameLine();
     if (ImGui::Button("Clear Clip")) {
         au.audio_path[0] = '\0';
         ctx.runtime->sync_audio_source(node);
         ctx.mark_scene_dirty();
+        ctx.record_undo("Clear Audio");
     }
 
-    bool au_changed = false;
-    au_changed |= ImGui::SliderFloat("Volume", &au.volume, 0.0f, 2.0f, "%.2f");
-    au_changed |= ImGui::SliderFloat("Pitch", &au.pitch, 0.25f, 3.0f, "%.2f");
-    au_changed |= ImGui::DragFloat("Min Distance", &au.min_distance, 0.25f, 0.1f, 100.0f, "%.1f m");
+    bool au_cont = false;
+    au_cont |= ImGui::SliderFloat("Volume", &au.volume, 0.0f, 2.0f, "%.2f");
+    au_cont |= ImGui::SliderFloat("Pitch", &au.pitch, 0.25f, 3.0f, "%.2f");
+    au_cont |= ImGui::DragFloat("Min Distance", &au.min_distance, 0.25f, 0.1f, 100.0f, "%.1f m");
     if (au.max_distance < au.min_distance + 0.5f) {
         au.max_distance = au.min_distance + 0.5f;
     }
-    au_changed |= ImGui::DragFloat("Max Distance", &au.max_distance, 0.5f, au.min_distance + 0.5f, 500.0f, "%.1f m");
-    au_changed |= ImGui::Checkbox("3D Spatialized", &au.spatialized);
-    ImGui::SameLine();
-    au_changed |= ImGui::Checkbox("Loop", &au.looping);
-    ImGui::SameLine();
-    au_changed |= ImGui::Checkbox("Autoplay", &au.autoplay);
-    if (au_changed) {
+    au_cont |= ImGui::DragFloat("Max Distance", &au.max_distance, 0.5f, au.min_distance + 0.5f, 500.0f, "%.1f m");
+    if (au_cont) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Audio");
+    }
+    bool au_disc = false;
+    au_disc |= ImGui::Checkbox("3D Spatialized", &au.spatialized);
+    ImGui::SameLine();
+    au_disc |= ImGui::Checkbox("Loop", &au.looping);
+    ImGui::SameLine();
+    au_disc |= ImGui::Checkbox("Autoplay", &au.autoplay);
+    if (au_disc) {
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Audio");
     }
 
     const bool has_clip = (au.audio_path[0] != '\0');
@@ -543,6 +592,8 @@ void InspectorPanel::draw_script_section(
         if (is_paused) {
             host.pause_all();
         }
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Script");
     }
 
     const bool enter_pressed = ImGui::InputTextWithHint(
@@ -558,11 +609,15 @@ void InspectorPanel::draw_script_section(
         if (is_paused) {
             host.pause_all();
         }
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Assign Script");
     }
     ImGui::SameLine();
     if (ImGui::Button("Detach")) {
         node.script_path[0] = '\0';
         host.unload_node(node.id);
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Detach Script");
     }
 
     const auto slot = host.query_slot(node.id);
@@ -606,12 +661,14 @@ void InspectorPanel::draw(EditorContext& ctx) {
             ctx.runtime->mark_colliders_dirty();
         }
         ctx.mark_scene_dirty();
+        ctx.record_undo("Toggle Active");
     }
 
     if (is_core_scene_node(scene, node->id)) {
         ImGui::Text("Name: %s", node->name);
     } else if (ImGui::InputText("Name", node->name, sizeof(node->name))) {
         ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Rename Node");
     }
 
     ImGui::Separator();

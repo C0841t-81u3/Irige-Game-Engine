@@ -9,6 +9,7 @@
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
+#include "editor/game_exporter.hpp"
 #include "editor/panels/asset_console_panel.hpp"
 #include "editor/panels/editor_panel.hpp"
 #include "editor/panels/inspector_panel.hpp"
@@ -16,6 +17,7 @@
 #include "editor/panels/viewport_panel.hpp"
 #include "editor/project_manager.hpp"
 #include "editor/scene_file_dialog.hpp"
+#include "editor/undo_stack.hpp"
 #include "irige/c_api.h"
 #include "irige/script_api.h"
 #include "rhi/render_pipeline.hpp"
@@ -67,6 +69,20 @@ public:
     bool load_scene(const std::filesystem::path& path);
     bool switch_project(const ProjectManifest& project);
     void frame_selected_node() noexcept;
+
+    // Stage 10 Undo/Redo & Standalone Export API
+    void record_undo(const char* label) noexcept;
+    void mark_continuous_edit(const char* label) noexcept;
+    bool undo();
+    bool redo();
+    [[nodiscard]] bool can_undo() const noexcept {
+        return runtime_.simulation_state() == SimulationState::Stopped && undo_stack_.can_undo();
+    }
+    [[nodiscard]] bool can_redo() const noexcept {
+        return runtime_.simulation_state() == SimulationState::Stopped && undo_stack_.can_redo();
+    }
+    [[nodiscard]] const UndoStack& undo_stack() const noexcept { return undo_stack_; }
+    [[nodiscard]] ExportResult export_game(const std::filesystem::path& output_dir);
 
     void set_gizmo_operation(GizmoOperation op) noexcept { ctx_.gizmo_op = op; }
     [[nodiscard]] GizmoOperation gizmo_operation() const noexcept { return ctx_.gizmo_op; }
@@ -140,7 +156,11 @@ private:
     void draw_top_toolbar(const core::LinearArena& frame_arena, const core::FrameTimer& timer);
 
     void open_scene_dialog();
+    void open_export_dialog();
+    void draw_export_modal();
     void save_scene_current_or_prompt();
+    void reset_undo_baseline() noexcept;
+    void commit_pending_undo() noexcept;
     void mark_scene_dirty() noexcept;
     void clear_scene_dirty() noexcept;
     void update_window_title() noexcept;
@@ -153,6 +173,8 @@ private:
     static void cb_mark_dirty(void* user) noexcept;
     static bool cb_load_scene(void* user, const std::filesystem::path& path);
     static void cb_refresh_assets(void* user);
+    static void cb_record_undo(void* user, const char* label) noexcept;
+    static void cb_mark_continuous_edit(void* user, const char* label) noexcept;
     static void cb_terrain_stats(
         void* user,
         std::uint32_t grid_size,
@@ -171,6 +193,15 @@ private:
     ProjectManager project_manager_{};
     SceneFileDialog scene_dialog_{};
     bool project_manager_open_{false};
+    bool export_modal_request_{false};
+    char export_dir_buf_[512]{};
+    ExportResult last_export_result_{};
+    bool has_export_result_{false};
+
+    UndoStack undo_stack_{};
+    bool has_pending_undo_{false};
+    char pending_undo_label_[64]{};
+
     std::string ini_path_{};
     bool ini_existed_on_startup_{false};
     bool layout_initialized_{false};
@@ -190,6 +221,8 @@ private:
     bool prev_f1_{false};
     bool prev_ctrl_s_{false};
     bool prev_ctrl_o_{false};
+    bool prev_ctrl_z_{false};
+    bool prev_ctrl_y_{false};
 };
 
 }  // namespace irige::editor

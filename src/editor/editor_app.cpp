@@ -76,6 +76,18 @@ void EditorApp::cb_refresh_assets(void* user) {
     }
 }
 
+void EditorApp::cb_record_undo(void* user, const char* label) noexcept {
+    if (auto* self = static_cast<EditorApp*>(user)) {
+        self->record_undo(label);
+    }
+}
+
+void EditorApp::cb_mark_continuous_edit(void* user, const char* label) noexcept {
+    if (auto* self = static_cast<EditorApp*>(user)) {
+        self->mark_continuous_edit(label);
+    }
+}
+
 void EditorApp::cb_terrain_stats(
     void* user,
     std::uint32_t grid_size,
@@ -159,11 +171,14 @@ bool EditorApp::init(
     ctx_.load_scene_fn = &EditorApp::cb_load_scene;
     ctx_.log_message_fn = &EditorApp::cb_log;
     ctx_.refresh_assets_fn = &EditorApp::cb_refresh_assets;
+    ctx_.record_undo_fn = &EditorApp::cb_record_undo;
+    ctx_.mark_continuous_edit_fn = &EditorApp::cb_mark_continuous_edit;
 
     if (initial_project == nullptr || !try_load_project_main_scene()) {
         runtime_.setup_starter_scene();
         current_scene_path_.clear();
         clear_scene_dirty();
+        reset_undo_baseline();
     }
 
     IMGUI_CHECKVERSION();
@@ -210,7 +225,7 @@ bool EditorApp::init(
         std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
         log_message(IRIGE_LOG_INFO, buf);
     }
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 9 workspace ready (Skeletal Animation + GPU Skinning + 3D Audio + Ring SSBO + Parallel ECS).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 10 workspace ready (Standalone Runtime + Export + Zero-Alloc Undo/Redo + Skeletal Skinning).");
     return true;
 }
 
@@ -225,7 +240,10 @@ void EditorApp::shutdown() noexcept {
     }
 }
 
-void EditorApp::enter_play_mode() { runtime_.enter_play_mode(); }
+void EditorApp::enter_play_mode() {
+    commit_pending_undo();
+    runtime_.enter_play_mode();
+}
 void EditorApp::toggle_pause_mode() { runtime_.toggle_pause_mode(); }
 
 void EditorApp::stop_play_mode() {
@@ -262,6 +280,7 @@ bool EditorApp::new_scene() {
     select_default_node_after_load();
     current_scene_path_.clear();
     clear_scene_dirty();
+    reset_undo_baseline();
     return true;
 }
 
@@ -270,6 +289,7 @@ bool EditorApp::save_scene(const std::filesystem::path& path) {
         log_message(IRIGE_LOG_ERROR, "[Scene] Cannot save to empty scene path");
         return false;
     }
+    commit_pending_undo();
     const std::filesystem::path resolved = path.is_absolute() ? path : (project_root_ / path);
     if (!runtime_.save_scene(resolved)) {
         return false;
@@ -299,6 +319,7 @@ bool EditorApp::load_scene(const std::filesystem::path& path) {
     select_default_node_after_load();
     current_scene_path_ = resolved;
     clear_scene_dirty();
+    reset_undo_baseline();
     if (imgui_initialized_) {
         asset_console_panel_.refresh_assets();
     }
@@ -346,6 +367,8 @@ bool EditorApp::switch_project(const ProjectManifest& project) {
         new_scene();
     }
     asset_console_panel_.set_project_root(project_root_);
+    export_dir_buf_[0] = '\0';
+    has_export_result_ = false;
     update_window_title();
 
     char msg[256];
@@ -386,6 +409,182 @@ void EditorApp::clear_scene_dirty() noexcept {
 
 void EditorApp::open_scene_dialog() {
     scene_dialog_.open_load(current_scene_path_, project_root_, engine_root_);
+}
+
+void EditorApp::open_export_dialog() {
+    if (export_dir_buf_[0] == '\0') {
+        std::filesystem::path default_dir = project_root_ / "export";
+        copy_cstr(export_dir_buf_, sizeof(export_dir_buf_), default_dir.string());
+    }
+    has_export_result_ = false;
+    last_export_result_ = {};
+    export_modal_request_ = true;
+}
+
+void EditorApp::reset_undo_baseline() noexcept {
+    has_pending_undo_ = false;
+    pending_undo_label_[0] = '\0';
+    undo_stack_.reset_from_scene(
+        runtime_.scene(),
+        runtime_.camera(),
+        ctx_.selected_node_id,
+        ctx_.added_node_counter);
+}
+
+void EditorApp::record_undo(const char* label) noexcept {
+    if (runtime_.simulation_state() != SimulationState::Stopped) {
+        return;
+    }
+    has_pending_undo_ = false;
+    pending_undo_label_[0] = '\0';
+    const std::string_view safe_label = (label && *label) ? std::string_view(label) : std::string_view("Edit");
+    undo_stack_.push_from_scene(
+        runtime_.scene(),
+        runtime_.camera(),
+        ctx_.selected_node_id,
+        ctx_.added_node_counter,
+        safe_label);
+}
+
+void EditorApp::mark_continuous_edit(const char* label) noexcept {
+    if (runtime_.simulation_state() != SimulationState::Stopped) {
+        return;
+    }
+    has_pending_undo_ = true;
+    const std::string_view safe_label = (label && *label) ? std::string_view(label) : std::string_view("Edit");
+    copy_cstr(pending_undo_label_, sizeof(pending_undo_label_), safe_label);
+}
+
+void EditorApp::commit_pending_undo() noexcept {
+    if (!has_pending_undo_) {
+        return;
+    }
+    has_pending_undo_ = false;
+    if (runtime_.simulation_state() != SimulationState::Stopped) {
+        return;
+    }
+    undo_stack_.push_from_scene(
+        runtime_.scene(),
+        runtime_.camera(),
+        ctx_.selected_node_id,
+        ctx_.added_node_counter,
+        pending_undo_label_);
+    pending_undo_label_[0] = '\0';
+}
+
+bool EditorApp::undo() {
+    if (runtime_.simulation_state() != SimulationState::Stopped || !undo_stack_.can_undo()) {
+        return false;
+    }
+    has_pending_undo_ = false;
+    pending_undo_label_[0] = '\0';
+
+    scene::NodeId restored_sel = scene::kInvalidNodeId;
+    std::uint32_t restored_counter = ctx_.added_node_counter;
+    const scene::SceneSnapshot* prev = undo_stack_.undo(
+        runtime_.scene(), runtime_.camera(), restored_sel, restored_counter);
+    if (!prev) {
+        return false;
+    }
+    ctx_.selected_node_id = restored_sel;
+    ctx_.added_node_counter = restored_counter;
+    runtime_.sync_after_snapshot_restore(*prev);
+    mark_scene_dirty();
+    return true;
+}
+
+bool EditorApp::redo() {
+    if (runtime_.simulation_state() != SimulationState::Stopped || !undo_stack_.can_redo()) {
+        return false;
+    }
+    has_pending_undo_ = false;
+    pending_undo_label_[0] = '\0';
+
+    scene::NodeId restored_sel = scene::kInvalidNodeId;
+    std::uint32_t restored_counter = ctx_.added_node_counter;
+    const scene::SceneSnapshot* prev = undo_stack_.redo(
+        runtime_.scene(), runtime_.camera(), restored_sel, restored_counter);
+    if (!prev) {
+        return false;
+    }
+    ctx_.selected_node_id = restored_sel;
+    ctx_.added_node_counter = restored_counter;
+    runtime_.sync_after_snapshot_restore(*prev);
+    mark_scene_dirty();
+    return true;
+}
+
+ExportResult EditorApp::export_game(const std::filesystem::path& output_dir) {
+    ExportRequest req{};
+    req.project = active_project_;
+    if (req.project.root_dir.empty()) {
+        req.project.root_dir = project_root_;
+    }
+    req.output_dir = output_dir;
+    req.exe_dir = exe_dir_;
+    req.engine_root = engine_root_;
+    req.active_scene = &runtime_.scene();
+    req.active_camera = &runtime_.camera();
+
+    ExportResult res = GameExporter::export_project(req);
+    last_export_result_ = res;
+    has_export_result_ = true;
+
+    char msg[512];
+    if (res.success) {
+        std::snprintf(msg, sizeof(msg),
+                      "[Export] Packaged %zu files (%.2f MB) -> '%s'",
+                      res.files_copied,
+                      static_cast<double>(res.total_bytes) / (1024.0 * 1024.0),
+                      res.runtime_binary.string().c_str());
+        log_message(IRIGE_LOG_INFO, msg);
+    } else {
+        std::snprintf(msg, sizeof(msg), "[Export] Failed: %s", res.error_message.c_str());
+        log_message(IRIGE_LOG_ERROR, msg);
+    }
+    return res;
+}
+
+void EditorApp::draw_export_modal() {
+    if (export_modal_request_) {
+        ImGui::OpenPopup("Export Game");
+        export_modal_request_ = false;
+    }
+    if (!ImGui::BeginPopupModal("Export Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+
+    ImGui::Text("Project: %s", active_project_.name.empty() ? "Irige Project" : active_project_.name.c_str());
+    ImGui::TextColored(
+        theme::kTextMuted,
+        "Main Scene: %s",
+        active_project_.main_scene.empty() ? "assets/scenes/default.irige" : active_project_.main_scene.c_str());
+    ImGui::Separator();
+
+    ImGui::SetNextItemWidth(420.0f);
+    ImGui::InputText("Output Directory", export_dir_buf_, sizeof(export_dir_buf_));
+
+    if (has_export_result_) {
+        if (last_export_result_.success) {
+            ImGui::TextColored(
+                theme::kSuccessGreen,
+                "Exported %zu files (%.2f MB) successfully.",
+                last_export_result_.files_copied,
+                static_cast<double>(last_export_result_.total_bytes) / (1024.0 * 1024.0));
+        } else {
+            ImGui::TextColored(theme::kErrorRed, "%s", last_export_result_.error_message.c_str());
+        }
+    }
+
+    ImGui::Separator();
+    if (ImGui::Button("Export", ImVec2(120.0f, 0.0f))) {
+        (void)export_game(std::filesystem::path(export_dir_buf_));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close", ImVec2(120.0f, 0.0f))) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void EditorApp::save_scene_current_or_prompt() {
@@ -441,10 +640,43 @@ void EditorApp::draw_main_menu_bar() {
         }
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Edit")) {
+        const bool stopped = (runtime_.simulation_state() == SimulationState::Stopped);
+        const char* u_lbl = undo_stack_.undo_label();
+        const char* r_lbl = undo_stack_.redo_label();
+        char undo_item[96];
+        char redo_item[96];
+        if (stopped && undo_stack_.can_undo() && u_lbl && *u_lbl) {
+            std::snprintf(undo_item, sizeof(undo_item), "Undo %s", u_lbl);
+        } else {
+            std::snprintf(undo_item, sizeof(undo_item), "Undo");
+        }
+        if (stopped && undo_stack_.can_redo() && r_lbl && *r_lbl) {
+            std::snprintf(redo_item, sizeof(redo_item), "Redo %s", r_lbl);
+        } else {
+            std::snprintf(redo_item, sizeof(redo_item), "Redo");
+        }
+
+        ImGui::BeginDisabled(!stopped || !undo_stack_.can_undo());
+        if (ImGui::MenuItem(undo_item, "Ctrl+Z")) {
+            undo();
+        }
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!stopped || !undo_stack_.can_redo());
+        if (ImGui::MenuItem(redo_item, "Ctrl+Y")) {
+            redo();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("Project")) {
         if (ImGui::MenuItem("Project Manager...")) {
             project_manager_.refresh_recent();
             project_manager_open_ = true;
+        }
+        if (ImGui::MenuItem("Export Game...")) {
+            open_export_dialog();
         }
         ImGui::EndMenu();
     }
@@ -636,6 +868,27 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
     }
     prev_ctrl_o_ = ctrl_o;
 
+    const bool shift_held =
+        (glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) ||
+        (glfwGetKey(window_, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
+    const bool stopped_for_undo = (runtime_.simulation_state() == SimulationState::Stopped);
+    const bool undo_chord =
+        stopped_for_undo && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        ctrl_held && !shift_held && (glfwGetKey(window_, GLFW_KEY_Z) == GLFW_PRESS);
+    const bool redo_chord =
+        stopped_for_undo && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        ctrl_held && ((glfwGetKey(window_, GLFW_KEY_Y) == GLFW_PRESS) ||
+                      (shift_held && glfwGetKey(window_, GLFW_KEY_Z) == GLFW_PRESS));
+
+    if (undo_chord && !prev_ctrl_z_) {
+        undo();
+    }
+    if (redo_chord && !prev_ctrl_y_) {
+        redo();
+    }
+    prev_ctrl_z_ = undo_chord;
+    prev_ctrl_y_ = redo_chord;
+
     const bool f1 = !io.WantTextInput && (glfwGetKey(window_, GLFW_KEY_F1) == GLFW_PRESS);
     if (f1 && !prev_f1_) {
         set_wireframe(!pipeline_.is_wireframe());
@@ -672,6 +925,14 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
                 scene_dialog_.set_error("Failed to save scene (see Console).");
             }
         }
+        draw_export_modal();
+    }
+
+    if (has_pending_undo_ &&
+        !ImGui::IsAnyItemActive() &&
+        !ImGuizmo::IsUsing() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        commit_pending_undo();
     }
 
     present_imgui_frame();

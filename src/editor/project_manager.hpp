@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "scene/project_manifest.hpp"
+
 struct GLFWwindow;
 
 namespace irige::rhi {
@@ -14,15 +16,7 @@ class IRenderer;
 
 namespace irige::editor {
 
-struct ProjectManifest {
-    static constexpr int kFormatVersion = 1;
-
-    std::string name{"Irige Starter Project"};
-    std::string version{"0.1.0"};
-    std::string main_scene{"assets/scenes/default.irige"};
-    std::string assets_dir{"assets"};
-    std::filesystem::path root_dir{};
-};
+using ProjectManifest = scene::ProjectManifest;
 
 struct RecentProjectEntry {
     std::string name;

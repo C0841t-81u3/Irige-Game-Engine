@@ -19,6 +19,7 @@ public:
         viewport_looking_ = false;
         lmb_press_in_viewport_ = false;
         focus_anim_active_ = false;
+        gizmo_modified_ = false;
     }
     [[nodiscard]] bool is_looking() const noexcept { return viewport_looking_; }
 
@@ -29,6 +30,8 @@ private:
     bool lmb_press_in_viewport_{false};
     float lmb_press_x_{0.0f};
     float lmb_press_y_{0.0f};
+    bool gizmo_modified_{false};
+    const char* gizmo_undo_label_{"Gizmo Transform"};
 
     bool focus_anim_active_{false};
     float focus_elapsed_{0.0f};
