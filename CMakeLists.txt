@@ -225,26 +225,37 @@ endif()
 # ---------------------------------------------------------------------------
 # Engine executable target
 # ---------------------------------------------------------------------------
-add_executable(irige_engine
-    src/main.cpp
+set(IRIGE_ENGINE_COMMON_SOURCES
     src/assets/gltf_importer.cpp
     src/editor/editor_app.cpp
+    src/editor/panels/asset_console_panel.cpp
+    src/editor/panels/inspector_panel.cpp
+    src/editor/panels/scene_tree_panel.cpp
+    src/editor/panels/viewport_panel.cpp
     src/editor/project_manager.cpp
+    src/editor/scene_file_dialog.cpp
     src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp
+    src/rhi/render_pipeline.cpp
     src/rhi/renderer.cpp
     src/rhi/shader_utils.cpp
     src/rhi/shadow_pass.cpp
     src/rhi/texture.cpp
+    src/runtime/engine_runtime.cpp
     src/scene/picking.cpp
     src/scene/scene.cpp
     src/scene/scene_serializer.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
+)
+
+add_executable(irige_engine
+    src/main.cpp
+    ${IRIGE_ENGINE_COMMON_SOURCES}
 )
 
 target_include_directories(irige_engine PRIVATE
@@ -319,24 +330,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(irige_tests
         tests/irige_stage2_tests.cpp
-        src/assets/gltf_importer.cpp
-        src/editor/editor_app.cpp
-        src/editor/project_manager.cpp
-        src/editor/theme.cpp
-        src/rhi/framebuffer.cpp
-        src/rhi/gl_loader.cpp
-        src/rhi/instanced_pass.cpp
-        src/rhi/mesh_library.cpp
-        src/rhi/mesh_pass.cpp
-        src/rhi/renderer.cpp
-        src/rhi/shader_utils.cpp
-        src/rhi/shadow_pass.cpp
-        src/rhi/texture.cpp
-        src/scene/picking.cpp
-        src/scene/scene.cpp
-        src/scene/scene_serializer.cpp
-        src/scripting/native_script_host.cpp
-        src/world/terrain.cpp
+        ${IRIGE_ENGINE_COMMON_SOURCES}
     )
 
     target_include_directories(irige_tests PRIVATE

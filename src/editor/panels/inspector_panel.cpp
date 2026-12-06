@@ -1,0 +1,445 @@
+#include "editor/panels/inspector_panel.hpp"
+
+#include <algorithm>
+#include <cfloat>
+#include <cstdint>
+#include <imgui.h>
+#include <glm/glm.hpp>
+
+#include "editor/theme.hpp"
+#include "irige/c_api.h"
+
+namespace irige::editor {
+
+namespace {
+
+ImVec4 status_color(scripting::ScriptStatus status) noexcept {
+    switch (status) {
+        case scripting::ScriptStatus::Unloaded: return theme::kTextMuted;
+        case scripting::ScriptStatus::Loaded:   return theme::kAccentBlueHover;
+        case scripting::ScriptStatus::Running:  return theme::kSuccessGreen;
+        case scripting::ScriptStatus::Paused:   return theme::kWarnAmber;
+        case scripting::ScriptStatus::Error:    return theme::kErrorRed;
+    }
+    return theme::kTextMuted;
+}
+
+}  // namespace
+
+void InspectorPanel::draw_transform_section(EditorContext& ctx, scene::SceneNode& node) {
+    if (!ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& scene = ctx.runtime->scene();
+    bool xform_changed = false;
+    xform_changed |= ImGui::DragFloat3("Position", &node.transform.position.x, 0.25f);
+    xform_changed |= ImGui::DragFloat3("Rotation", &node.transform.rotation_deg.x, 0.5f);
+    xform_changed |= ImGui::DragFloat3("Scale", &node.transform.scale.x, 0.05f, 0.01f, 100.0f);
+
+    if (xform_changed) {
+        if (node.id == scene.camera_node_id()) {
+            scene.sync_to_camera(ctx.runtime->camera());
+        } else if (node.id == scene.sun_node_id()) {
+            scene.sync_to_sun_from_node();
+        }
+        if (node.type == scene::NodeType::MeshInstance) {
+            ctx.runtime->mark_colliders_dirty();
+        } else if (node.type == scene::NodeType::CharacterBody3D) {
+            node.character_state.position[0] = node.transform.position.x;
+            node.character_state.position[1] = node.transform.position.y;
+            node.character_state.position[2] = node.transform.position.z;
+        }
+        ctx.mark_scene_dirty();
+    }
+}
+
+void InspectorPanel::draw_camera_section(EditorContext& ctx) {
+    if (!ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& cam = ctx.runtime->camera();
+    bool cam_changed = false;
+    cam_changed |= ImGui::SliderFloat("FOV (deg)", &cam.fov_deg, 25.0f, 90.0f, "%.1f");
+    cam_changed |= ImGui::SliderFloat("Fly Speed", &cam.move_speed, 5.0f, 120.0f, "%.1f");
+    cam_changed |= ImGui::Checkbox("Clamp Above Terrain", &cam.clamp_to_terrain);
+    if (cam_changed) {
+        ctx.mark_scene_dirty();
+    }
+}
+
+void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node) {
+    auto& scene = ctx.runtime->scene();
+    if (ImGui::CollapsingHeader("Sun & Atmosphere", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto& sun = scene.sun();
+        bool sun_changed = false;
+        float azimuth_deg = glm::degrees(sun.azimuth_rad);
+        if (ImGui::SliderFloat("Sun Azimuth", &azimuth_deg, 0.0f, 360.0f, "%.1f deg")) {
+            sun.azimuth_rad = glm::radians(azimuth_deg);
+            node.transform.rotation_deg.y = azimuth_deg;
+            sun_changed = true;
+        }
+        if (ImGui::SliderFloat("Sun Elevation", &sun.elevation_deg, 2.0f, 88.0f, "%.1f deg")) {
+            node.transform.rotation_deg.x = -sun.elevation_deg;
+            sun_changed = true;
+        }
+        sun_changed |= ImGui::SliderFloat("Sun Intensity", &sun.intensity, 0.0f, 10.0f, "%.2f");
+        sun_changed |= ImGui::ColorEdit3("Sun Color", &sun.color.x);
+        sun_changed |= ImGui::SliderFloat("Fog Density", &sun.fog_density, 0.0f, 0.02f, "%.5f");
+        if (sun_changed) {
+            ctx.mark_scene_dirty();
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Shadow Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto& sun = scene.sun();
+        bool sh_changed = false;
+        sh_changed |= ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
+        static const char* kResLabels[] = {"1024 x 1024", "2048 x 2048", "4096 x 4096"};
+        static constexpr std::uint32_t kResValues[] = {1024u, 2048u, 4096u};
+        int res_idx = (sun.shadow_resolution <= 1024u) ? 0 : (sun.shadow_resolution <= 2048u ? 1 : 2);
+        if (ImGui::Combo("Resolution", &res_idx, kResLabels, 3)) {
+            sun.shadow_resolution = kResValues[res_idx];
+            if (ctx.pipeline) {
+                ctx.pipeline->resize_shadow_map(static_cast<int>(sun.shadow_resolution));
+            }
+            sh_changed = true;
+        }
+        sh_changed |= ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
+        sh_changed |= ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
+        if (sh_changed) {
+            ctx.mark_scene_dirty();
+        }
+        if (ctx.pipeline) {
+            const auto& sp = ctx.pipeline->shadow_pass();
+            ImGui::TextColored(
+                theme::kTextMuted,
+                "Shadow Map: %dx%d  |  VRAM: %.2f MB",
+                sp.resolution(),
+                sp.resolution(),
+                static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0));
+        }
+    }
+}
+
+void InspectorPanel::draw_terrain_section(EditorContext& ctx) {
+    if (!ImGui::CollapsingHeader("Terrain Generator", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& ts = ctx.runtime->scene().terrain();
+    static const char* kQualityItems[] = {
+        "Low (128x128)",
+        "Medium (256x256)",
+        "High (512x512)",
+        "Ultra (768x768)",
+    };
+    bool terrain_changed = false;
+    int quality_idx = static_cast<int>(ts.quality);
+    if (ImGui::Combo("Quality", &quality_idx, kQualityItems, 4)) {
+        ts.quality = static_cast<rhi::QualityPreset>(quality_idx);
+        terrain_changed = true;
+    }
+    terrain_changed |= ImGui::DragFloat("World Size", &ts.world_size, 2.0f, 64.0f, 1024.0f, "%.0f m");
+    terrain_changed |= ImGui::SliderFloat("Max Height", &ts.max_height, 4.0f, 140.0f, "%.1f m");
+
+    const std::uint32_t seed_step = 1u;
+    terrain_changed |= ImGui::InputScalar("Seed", ImGuiDataType_U32, &ts.seed, &seed_step);
+    int octaves_i = static_cast<int>(ts.octaves);
+    if (ImGui::SliderInt("Octaves", &octaves_i, 1, 8)) {
+        ts.octaves = static_cast<std::uint32_t>(octaves_i);
+        terrain_changed = true;
+    }
+    if (terrain_changed) {
+        ctx.mark_scene_dirty();
+    }
+
+    if (ImGui::Button("Regenerate", ImVec2(-FLT_MIN, 0.0f))) {
+        ctx.runtime->mark_terrain_dirty();
+    }
+
+    if (ctx.pipeline && ctx.pipeline->renderer()) {
+        const auto* r = ctx.pipeline->renderer();
+        ImGui::TextColored(
+            theme::kTextMuted,
+            "Triangles: %u  |  Mesh VRAM: %.2f MB",
+            r->triangle_count(),
+            static_cast<double>(r->vram_bytes()) / (1024.0 * 1024.0));
+    }
+}
+
+void InspectorPanel::draw_swarm_section(EditorContext& ctx) {
+    if (!ImGui::CollapsingHeader("Entity Swarm (Rust SoA ECS)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& sw = ctx.runtime->scene().swarm();
+    int count_i = static_cast<int>(sw.entity_count);
+    if (ImGui::SliderInt("Entity Count", &count_i, 0, static_cast<int>(IRIGE_ECS_MAX_ENTITIES))) {
+        sw.entity_count = static_cast<std::uint32_t>(std::max(0, count_i));
+        ctx.runtime->respawn_swarm();
+        ctx.mark_scene_dirty();
+    }
+
+    if (ImGui::Button("1K")) {
+        sw.entity_count = 1000u;
+        ctx.runtime->respawn_swarm();
+        ctx.mark_scene_dirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("5K")) {
+        sw.entity_count = 5000u;
+        ctx.runtime->respawn_swarm();
+        ctx.mark_scene_dirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("10K")) {
+        sw.entity_count = 10000u;
+        ctx.runtime->respawn_swarm();
+        ctx.mark_scene_dirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Respawn")) {
+        ctx.runtime->respawn_swarm();
+    }
+
+    if (ImGui::Checkbox("Frustum Culling", &sw.frustum_culling)) {
+        ctx.mark_scene_dirty();
+    }
+    if (ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx")) {
+        ctx.mark_scene_dirty();
+    }
+
+    const rhi::RenderStats stats = ctx.pipeline ? ctx.pipeline->last_stats() : rhi::RenderStats{};
+    const std::size_t gpu_bytes = ctx.pipeline
+        ? (ctx.pipeline->instanced_pass().vram_bytes() + ctx.pipeline->mesh_library().vram_bytes())
+        : 0u;
+    ImGui::TextColored(
+        theme::kTextMuted,
+        "Visible: %u / %u  |  Draws: %u  |  GPU SSBO: %.2f MB",
+        stats.visible_entities,
+        ctx.runtime->last_total_entities(),
+        stats.draw_calls,
+        static_cast<double>(gpu_bytes) / (1024.0 * 1024.0));
+}
+
+void InspectorPanel::draw_mesh_section(EditorContext& ctx, scene::SceneNode& node) {
+    if (!ImGui::CollapsingHeader("Mesh Instance (glTF 2.0 / PBR)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    const bool enter_model = ImGui::InputTextWithHint(
+        "Model Path",
+        "assets/models/sample_pillar.glb",
+        node.asset_path,
+        sizeof(node.asset_path),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (enter_model || ImGui::Button("Load / Apply Model")) {
+        if (ctx.assign_node_model(node, node.asset_path)) {
+            ctx.mark_scene_dirty();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Model")) {
+        ctx.assign_node_model(node, "");
+        ctx.mark_scene_dirty();
+    }
+
+    bool mat_changed = false;
+    mat_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
+    mat_changed |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
+    mat_changed |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
+    mat_changed |= ImGui::Checkbox("Cast Shadows", &node.cast_shadows);
+    if (mat_changed) {
+        ctx.mark_scene_dirty();
+    }
+
+    if (const assets::GpuMeshModel* model =
+            ctx.pipeline ? ctx.pipeline->cached_model(node.model_cache_idx) : nullptr) {
+        ImGui::TextColored(
+            theme::kTextMuted,
+            "Prims: %zu  |  Tris: %u  |  Textures: %zu  |  VRAM: %.2f MB",
+            model->primitives.size(),
+            model->total_triangles,
+            model->textures.size(),
+            static_cast<double>(model->total_vram_bytes) / (1024.0 * 1024.0));
+    } else {
+        ImGui::TextColored(theme::kWarnAmber, "No valid glTF model loaded.");
+    }
+}
+
+void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode& node) {
+    if (ImGui::CollapsingHeader("Character Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto& ch = node.character;
+        bool ch_changed = false;
+        ch_changed |= ImGui::SliderFloat("Capsule Radius", &ch.capsule_radius, 0.25f, 1.25f, "%.2f m");
+        ch_changed |= ImGui::SliderFloat("Capsule Height", &ch.capsule_height, 1.00f, 3.20f, "%.2f m");
+        ch_changed |= ImGui::SliderFloat("Move Speed", &ch.move_speed, 1.5f, 20.0f, "%.1f m/s");
+        ch_changed |= ImGui::SliderFloat("Sprint Speed", &ch.sprint_speed, 3.0f, 30.0f, "%.1f m/s");
+        ch_changed |= ImGui::SliderFloat("Jump Velocity", &ch.jump_velocity, 2.0f, 20.0f, "%.1f m/s");
+        ch_changed |= ImGui::SliderFloat("Gravity", &ch.gravity, 5.0f, 45.0f, "%.1f m/s^2");
+        ch_changed |= ImGui::SliderFloat("Max Slope", &ch.max_slope_deg, 15.0f, 75.0f, "%.0f deg");
+        if (ImGui::Button("Ground To Terrain")) {
+            const float gh = ctx.runtime->sample_terrain_height(
+                node.transform.position.x, node.transform.position.z);
+            node.transform.position.y = gh;
+            node.character_state.position[0] = node.transform.position.x;
+            node.character_state.position[1] = gh;
+            node.character_state.position[2] = node.transform.position.z;
+            node.character_state.velocity[0] = 0.0f;
+            node.character_state.velocity[1] = 0.0f;
+            node.character_state.velocity[2] = 0.0f;
+            node.character_state.is_grounded = 1u;
+            node.character_state.on_steep_slope = 0u;
+            ch_changed = true;
+        }
+        if (ch_changed) {
+            ctx.mark_scene_dirty();
+        }
+        ImGui::TextColored(
+            theme::kTextMuted,
+            "Grounded: %s  |  Steep: %s  |  Vel: (%.1f, %.1f, %.1f)",
+            node.character_state.is_grounded != 0 ? "Yes" : "No",
+            node.character_state.on_steep_slope != 0 ? "Yes" : "No",
+            node.character_state.velocity[0],
+            node.character_state.velocity[1],
+            node.character_state.velocity[2]);
+    }
+
+    if (ImGui::CollapsingHeader("Spring-Arm Follow Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto& ch = node.character;
+        bool cam_arm_changed = false;
+        cam_arm_changed |= ImGui::Checkbox("Follow In Play Mode", &ch.follow_camera);
+        cam_arm_changed |= ImGui::SliderFloat("Arm Length", &ch.arm_length, 2.0f, 18.0f, "%.1f m");
+        cam_arm_changed |= ImGui::SliderFloat("Pivot Height", &ch.pivot_height, 0.5f, 3.0f, "%.2f m");
+        cam_arm_changed |= ImGui::SliderFloat("Shoulder Offset", &ch.shoulder_offset, -1.5f, 1.5f, "%.2f m");
+        cam_arm_changed |= ImGui::SliderFloat("Camera Lag Speed", &ch.lag_speed, 1.0f, 24.0f, "%.1f");
+        if (cam_arm_changed) {
+            ctx.mark_scene_dirty();
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Character Appearance", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool app_changed = false;
+        app_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
+        app_changed |= ImGui::Checkbox("Cast Shadows", &node.cast_shadows);
+        if (app_changed) {
+            ctx.mark_scene_dirty();
+        }
+    }
+}
+
+void InspectorPanel::draw_script_section(
+    EditorContext& ctx,
+    scene::SceneNode& node,
+    bool is_playing,
+    bool is_paused) {
+    if (!ImGui::CollapsingHeader("Native Script", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& host = ctx.runtime->script_host();
+    const bool is_sim_active = is_playing || is_paused;
+
+    if (ImGui::Checkbox("Script Enabled", &node.script_enabled)) {
+        host.sync_node(node.id, node.script_path, node.script_enabled,
+                       is_sim_active && node.active, node.active);
+        if (is_paused) {
+            host.pause_all();
+        }
+    }
+
+    const bool enter_pressed = ImGui::InputTextWithHint(
+        "Library Path",
+        "scripts/rust_day_cycle",
+        node.script_path,
+        sizeof(node.script_path),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (enter_pressed || ImGui::Button("Load / Apply")) {
+        host.sync_node(node.id, node.script_path, node.script_enabled,
+                       is_sim_active && node.active, node.active);
+        if (is_paused) {
+            host.pause_all();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Detach")) {
+        node.script_path[0] = '\0';
+        host.unload_node(node.id);
+    }
+
+    const auto slot = host.query_slot(node.id);
+    ImGui::Text("Status:");
+    ImGui::SameLine();
+    ImGui::TextColored(status_color(slot.status), "%s", scripting::script_status_label(slot.status));
+    if (!slot.detail.empty()) {
+        ImGui::TextWrapped("%.*s", static_cast<int>(slot.detail.size()), slot.detail.data());
+    }
+}
+
+void InspectorPanel::draw(EditorContext& ctx) {
+    ImGui::Begin("Inspector");
+
+    if (!ctx.runtime) {
+        ImGui::End();
+        return;
+    }
+
+    auto& scene = ctx.runtime->scene();
+    scene::SceneNode* node = scene.find_node(ctx.selected_node_id);
+    if (!node) {
+        ImGui::TextColored(theme::kTextMuted, "Select a node in the Scene Tree.");
+        ImGui::End();
+        return;
+    }
+
+    if (node->id == scene.camera_node_id()) {
+        scene.sync_from_camera(ctx.runtime->camera());
+    }
+
+    const auto sim_state = ctx.runtime->simulation_state();
+    const bool is_playing = (sim_state == runtime::SimulationState::Playing);
+    const bool is_paused = (sim_state == runtime::SimulationState::Paused);
+
+    ImGui::TextColored(theme::kAccentBlueHover, "%s", scene::node_type_label(node->type));
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Active", &node->active)) {
+        ctx.runtime->script_host().set_node_active(node->id, node->active, is_playing, is_paused);
+        if (node->type == scene::NodeType::MeshInstance) {
+            ctx.runtime->mark_colliders_dirty();
+        }
+        ctx.mark_scene_dirty();
+    }
+
+    if (is_core_scene_node(scene, node->id)) {
+        ImGui::Text("Name: %s", node->name);
+    } else if (ImGui::InputText("Name", node->name, sizeof(node->name))) {
+        ctx.mark_scene_dirty();
+    }
+
+    ImGui::Separator();
+
+    draw_transform_section(ctx, *node);
+
+    if (node->id == scene.camera_node_id()) {
+        draw_camera_section(ctx);
+    }
+    if (node->id == scene.sun_node_id()) {
+        draw_sun_section(ctx, *node);
+    }
+    if (node->id == scene.terrain_node_id()) {
+        draw_terrain_section(ctx);
+    }
+    if (node->id == scene.swarm_node_id()) {
+        draw_swarm_section(ctx);
+    }
+    if (node->type == scene::NodeType::MeshInstance) {
+        draw_mesh_section(ctx, *node);
+    }
+    if (node->type == scene::NodeType::CharacterBody3D) {
+        draw_character_section(ctx, *node);
+    }
+
+    draw_script_section(ctx, *node, is_playing, is_paused);
+
+    ImGui::End();
+}
+
+}  // namespace irige::editor

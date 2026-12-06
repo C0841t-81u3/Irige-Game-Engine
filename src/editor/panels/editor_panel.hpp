@@ -1,0 +1,106 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string_view>
+
+#include "core/arena.hpp"
+#include "core/profiler.hpp"
+#include "core/timer.hpp"
+#include "editor/console_log.hpp"
+#include "irige/script_api.h"
+#include "rhi/render_pipeline.hpp"
+#include "runtime/engine_runtime.hpp"
+#include "scene/scene.hpp"
+
+struct GLFWwindow;
+
+namespace irige::editor {
+
+enum class GizmoOperation : std::uint8_t {
+    Translate = 0,
+    Rotate,
+    Scale,
+};
+
+[[nodiscard]] inline bool is_core_scene_node(const scene::Scene& scene, scene::NodeId id) noexcept {
+    return id == scene.root_id() ||
+           id == scene.camera_node_id() ||
+           id == scene.sun_node_id() ||
+           id == scene.terrain_node_id() ||
+           id == scene.swarm_node_id();
+}
+
+/// Shared editor workspace context passed to every `IEditorPanel::draw` invocation.
+struct EditorContext {
+    GLFWwindow* window{nullptr};
+    runtime::EngineRuntime* runtime{nullptr};
+    rhi::RenderPipeline* pipeline{nullptr};
+    core::LinearArena* frame_arena{nullptr};
+    core::FrameTimer* timer{nullptr};
+    core::FrameProfiler* profiler{nullptr};
+    ConsoleLog* console{nullptr};
+
+    scene::NodeId selected_node_id{scene::kInvalidNodeId};
+    bool scene_dirty{false};
+    std::uint32_t added_node_counter{1};
+
+    GizmoOperation gizmo_op{GizmoOperation::Translate};
+    bool gizmo_world_space{false};
+    bool gizmo_snap{false};
+    bool viewport_looking{false};
+    double frame_dt{0.0};
+
+    void* actions_user_data{nullptr};
+    void (*mark_scene_dirty_fn)(void* user) noexcept{nullptr};
+    bool (*load_scene_fn)(void* user, const std::filesystem::path& path){nullptr};
+    void (*log_message_fn)(void* user, IrigeLogLevel level, const char* msg) noexcept{nullptr};
+    void (*refresh_assets_fn)(void* user){nullptr};
+
+    void mark_scene_dirty() noexcept {
+        if (!scene_dirty) {
+            scene_dirty = true;
+        }
+        if (mark_scene_dirty_fn) {
+            mark_scene_dirty_fn(actions_user_data);
+        }
+    }
+
+    void log_message(IrigeLogLevel level, const char* msg) const noexcept {
+        if (log_message_fn) {
+            log_message_fn(actions_user_data, level, msg);
+        } else if (console && msg) {
+            console->push(level, runtime ? runtime->elapsed_time() : 0.0, msg, true);
+        }
+    }
+
+    bool load_scene(const std::filesystem::path& path) const {
+        return load_scene_fn ? load_scene_fn(actions_user_data, path) : false;
+    }
+
+    void refresh_assets() const {
+        if (refresh_assets_fn) {
+            refresh_assets_fn(actions_user_data);
+        }
+    }
+
+    bool assign_node_model(scene::SceneNode& node, std::string_view raw_path) const {
+        if (!pipeline) {
+            return false;
+        }
+        const bool ok = pipeline->assign_node_model(node, raw_path);
+        if (runtime) {
+            runtime->mark_colliders_dirty();
+        }
+        return ok;
+    }
+};
+
+/// Base interface implemented by all modular editor workspace panels.
+class IEditorPanel {
+public:
+    virtual ~IEditorPanel() = default;
+    virtual void draw(EditorContext& ctx) = 0;
+};
+
+}  // namespace irige::editor
