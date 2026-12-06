@@ -69,6 +69,14 @@ struct AudioSourceSettings {
     bool autoplay{false};
 };
 
+struct AnimationSettings {
+    std::int32_t clip_index{0};
+    float playback_speed{1.0f};
+    float crossfade_duration{0.20f};
+    bool looping{true};
+    bool playing{true};
+};
+
 struct SceneNode {
     NodeId id{kInvalidNodeId};
     NodeId parent_id{kInvalidNodeId};
@@ -93,6 +101,9 @@ struct SceneNode {
 
     // AudioSource3D settings
     AudioSourceSettings audio{};
+
+    // Skeletal AnimationPlayer settings (MeshInstance & CharacterBody3D)
+    AnimationSettings animation{};
 };
 
 struct SunSettings {
@@ -136,6 +147,7 @@ struct SceneSnapshotEntry {
     CharacterSettings character{};
     IrigeCharacterState character_state{};
     AudioSourceSettings audio{};
+    AnimationSettings animation{};
 };
 
 /// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).

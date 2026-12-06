@@ -208,7 +208,9 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
     player_node_id_ = add_node("Player", NodeType::CharacterBody3D, root_id_);
     if (SceneNode* player = find_node(player_node_id_)) {
         player->transform.position = glm::vec3{0.0f, 12.0f, 30.0f};
-        player->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+        set_node_asset(*player, "assets/models/sample_character.glb");
+        player->albedo_tint = glm::vec3{1.0f, 1.0f, 1.0f};
+        player->animation = AnimationSettings{};
         player->character_state.position[0] = player->transform.position.x;
         player->character_state.position[1] = player->transform.position.y;
         player->character_state.position[2] = player->transform.position.z;
@@ -429,6 +431,7 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
         snap.entries[i].character = nodes_[i].character;
         snap.entries[i].character_state = nodes_[i].character_state;
         snap.entries[i].audio = nodes_[i].audio;
+        snap.entries[i].animation = nodes_[i].animation;
     }
     snap.sun = sun_;
     snap.swarm = swarm_;
@@ -448,6 +451,7 @@ void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
             node->character = snap.entries[i].character;
             node->character_state = snap.entries[i].character_state;
             node->audio = snap.entries[i].audio;
+            node->animation = snap.entries[i].animation;
         }
     }
     sun_ = snap.sun;

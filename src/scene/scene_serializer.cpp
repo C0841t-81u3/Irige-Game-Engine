@@ -100,6 +100,20 @@ bool parse_u32_val(std::string_view val, std::uint32_t& out_val) noexcept {
     return true;
 }
 
+bool parse_i32_val(std::string_view val, std::int32_t& out_val) noexcept {
+    val = trim_view(val);
+    if (val.empty()) {
+        return false;
+    }
+    std::int32_t parsed = 0;
+    const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
+    if (ec != std::errc{} || ptr != val.data() + val.size()) {
+        return false;
+    }
+    out_val = parsed;
+    return true;
+}
+
 bool parse_vec3_val(std::string_view val, glm::vec3& out_vec) noexcept {
     const std::size_t c1 = val.find(',');
     if (c1 == std::string_view::npos) {
@@ -347,6 +361,9 @@ std::string SceneSerializer::serialize_to_string(
             oss << "cast_shadows = " << (node->cast_shadows ? "true" : "false") << "\n";
         }
         if (node->type == NodeType::CharacterBody3D) {
+            if (node->asset_path[0] != '\0') {
+                oss << "asset_path = \"" << escape_quoted(node->asset_path) << "\"\n";
+            }
             const CharacterSettings& ch = node->character;
             oss << "capsule_radius = " << ch.capsule_radius << "\n";
             oss << "capsule_height = " << ch.capsule_height << "\n";
@@ -363,6 +380,14 @@ std::string SceneSerializer::serialize_to_string(
             oss << "albedo_tint = " << node->albedo_tint.x << ", " << node->albedo_tint.y << ", "
                 << node->albedo_tint.z << "\n";
             oss << "cast_shadows = " << (node->cast_shadows ? "true" : "false") << "\n";
+        }
+        if (node->type == NodeType::MeshInstance || node->type == NodeType::CharacterBody3D) {
+            const AnimationSettings& anim = node->animation;
+            oss << "anim_clip = " << anim.clip_index << "\n";
+            oss << "anim_speed = " << anim.playback_speed << "\n";
+            oss << "anim_crossfade = " << anim.crossfade_duration << "\n";
+            oss << "anim_looping = " << (anim.looping ? "true" : "false") << "\n";
+            oss << "anim_playing = " << (anim.playing ? "true" : "false") << "\n";
         }
         if (node->type == NodeType::AudioSource3D) {
             const AudioSourceSettings& au = node->audio;
@@ -632,6 +657,11 @@ bool SceneSerializer::deserialize_from_string(
             else if (key == "spatialized") ok = parse_bool_val(val, node->audio.spatialized);
             else if (key == "looping") ok = parse_bool_val(val, node->audio.looping);
             else if (key == "autoplay") ok = parse_bool_val(val, node->audio.autoplay);
+            else if (key == "anim_clip") ok = parse_i32_val(val, node->animation.clip_index);
+            else if (key == "anim_speed") ok = parse_float_val(val, node->animation.playback_speed);
+            else if (key == "anim_crossfade") ok = parse_float_val(val, node->animation.crossfade_duration);
+            else if (key == "anim_looping") ok = parse_bool_val(val, node->animation.looping);
+            else if (key == "anim_playing") ok = parse_bool_val(val, node->animation.playing);
             if (ok && node->type == NodeType::CharacterBody3D) {
                 node->character_state.position[0] = node->transform.position.x;
                 node->character_state.position[1] = node->transform.position.y;
