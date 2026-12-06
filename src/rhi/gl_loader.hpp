@@ -74,6 +74,16 @@ inline constexpr GLenum GL_LINK_STATUS               = 0x8B82;
 inline constexpr GLenum GL_VENDOR                    = 0x1F00;
 inline constexpr GLenum GL_RENDERER                  = 0x1F01;
 inline constexpr GLenum GL_VERSION                   = 0x1F02;
+inline constexpr GLenum GL_EXTENSIONS                = 0x1F03;
+inline constexpr GLenum GL_NUM_EXTENSIONS            = 0x821D;
+inline constexpr GLenum GL_TEXTURE_BASE_LEVEL        = 0x813C;
+inline constexpr GLenum GL_TEXTURE_MAX_LEVEL         = 0x813D;
+inline constexpr GLenum GL_TEXTURE_COMPRESSED_IMAGE_SIZE = 0x86A0;
+inline constexpr GLenum GL_TEXTURE_COMPRESSED        = 0x86A1;
+inline constexpr GLenum GL_COMPRESSED_RGBA_S3TC_DXT5_EXT       = 0x83F3;
+inline constexpr GLenum GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT = 0x8C4F;
+inline constexpr GLenum GL_COMPRESSED_RGBA_BPTC_UNORM          = 0x8E8C;
+inline constexpr GLenum GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM    = 0x8E8D;
 inline constexpr GLenum GL_FRAMEBUFFER_SRGB          = 0x8DB9;
 inline constexpr GLenum GL_FRAMEBUFFER               = 0x8D40;
 inline constexpr GLenum GL_RENDERBUFFER              = 0x8D41;
@@ -104,6 +114,7 @@ extern void (APIENTRY *PolygonMode)(GLenum face, GLenum mode);
 extern void (APIENTRY *PolygonOffset)(GLfloat factor, GLfloat units);
 extern void (APIENTRY *ColorMask)(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
 extern const unsigned char* (APIENTRY *GetString)(GLenum name);
+extern const unsigned char* (APIENTRY *GetStringi)(GLenum name, GLuint index);
 extern void (APIENTRY *GetIntegerv)(GLenum pname, GLint* data);
 extern void (APIENTRY *ReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels);
 
@@ -143,6 +154,7 @@ extern void (APIENTRY *TextureSubImage2D)(GLuint texture, GLint level, GLint xof
 extern void (APIENTRY *GenerateTextureMipmap)(GLuint texture);
 extern void (APIENTRY *TextureParameteri)(GLuint texture, GLenum pname, GLint param);
 extern void (APIENTRY *TextureParameterfv)(GLuint texture, GLenum pname, const GLfloat* params);
+extern void (APIENTRY *GetTextureLevelParameteriv)(GLuint texture, GLint level, GLenum pname, GLint* params);
 extern void (APIENTRY *TextureView)(GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels, GLuint minlayer, GLuint numlayers);
 extern void (APIENTRY *CreateRenderbuffers)(GLsizei n, GLuint* renderbuffers);
 extern void (APIENTRY *DeleteRenderbuffers)(GLsizei n, const GLuint* renderbuffers);
@@ -173,5 +185,6 @@ extern void (APIENTRY *DrawElements)(GLenum mode, GLsizei count, GLenum type, co
 extern void (APIENTRY *MultiDrawElementsIndirect)(GLenum mode, GLenum type, const void* indirect, GLsizei drawcount, GLsizei stride);
 
 bool load_gl45(LoadProc loader) noexcept;
+[[nodiscard]] bool has_gl_extension(const char* name) noexcept;
 
 }  // namespace irige::rhi::gl

@@ -1,6 +1,7 @@
 #include "rhi/gl_loader.hpp"
 
 #include <iostream>
+#include <string_view>
 
 namespace irige::rhi::gl {
 
@@ -16,6 +17,7 @@ void (APIENTRY *PolygonMode)(GLenum, GLenum) = nullptr;
 void (APIENTRY *PolygonOffset)(GLfloat, GLfloat) = nullptr;
 void (APIENTRY *ColorMask)(GLboolean, GLboolean, GLboolean, GLboolean) = nullptr;
 const unsigned char* (APIENTRY *GetString)(GLenum) = nullptr;
+const unsigned char* (APIENTRY *GetStringi)(GLenum, GLuint) = nullptr;
 void (APIENTRY *GetIntegerv)(GLenum, GLint*) = nullptr;
 void (APIENTRY *ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) = nullptr;
 
@@ -53,6 +55,7 @@ void (APIENTRY *TextureSubImage2D)(GLuint, GLint, GLint, GLint, GLsizei, GLsizei
 void (APIENTRY *GenerateTextureMipmap)(GLuint) = nullptr;
 void (APIENTRY *TextureParameteri)(GLuint, GLenum, GLint) = nullptr;
 void (APIENTRY *TextureParameterfv)(GLuint, GLenum, const GLfloat*) = nullptr;
+void (APIENTRY *GetTextureLevelParameteriv)(GLuint, GLint, GLenum, GLint*) = nullptr;
 void (APIENTRY *TextureView)(GLuint, GLenum, GLuint, GLenum, GLuint, GLuint, GLuint, GLuint) = nullptr;
 void (APIENTRY *CreateRenderbuffers)(GLsizei, GLuint*) = nullptr;
 void (APIENTRY *DeleteRenderbuffers)(GLsizei, const GLuint*) = nullptr;
@@ -117,6 +120,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, PolygonOffset, "glPolygonOffset");
     ok &= load_fn(loader, ColorMask, "glColorMask");
     ok &= load_fn(loader, GetString, "glGetString");
+    ok &= load_fn(loader, GetStringi, "glGetStringi");
     ok &= load_fn(loader, GetIntegerv, "glGetIntegerv");
     ok &= load_fn(loader, ReadPixels, "glReadPixels");
 
@@ -154,6 +158,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, GenerateTextureMipmap, "glGenerateTextureMipmap");
     ok &= load_fn(loader, TextureParameteri, "glTextureParameteri");
     ok &= load_fn(loader, TextureParameterfv, "glTextureParameterfv");
+    ok &= load_fn(loader, GetTextureLevelParameteriv, "glGetTextureLevelParameteriv");
     ok &= load_fn(loader, TextureView, "glTextureView");
     ok &= load_fn(loader, CreateRenderbuffers, "glCreateRenderbuffers");
     ok &= load_fn(loader, DeleteRenderbuffers, "glDeleteRenderbuffers");
@@ -182,6 +187,25 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, DrawElements, "glDrawElements");
     ok &= load_fn(loader, MultiDrawElementsIndirect, "glMultiDrawElementsIndirect");
     return ok;
+}
+
+bool has_gl_extension(const char* name) noexcept {
+    if (!name || !*name || !GetIntegerv || !GetStringi) {
+        return false;
+    }
+    GLint num_exts = 0;
+    GetIntegerv(GL_NUM_EXTENSIONS, &num_exts);
+    if (num_exts <= 0) {
+        return false;
+    }
+    const std::string_view target(name);
+    for (GLint i = 0; i < num_exts; ++i) {
+        const unsigned char* ext_raw = GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+        if (ext_raw && std::string_view(reinterpret_cast<const char*>(ext_raw)) == target) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace irige::rhi::gl

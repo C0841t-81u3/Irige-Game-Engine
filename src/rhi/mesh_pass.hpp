@@ -47,6 +47,10 @@ public:
     [[nodiscard]] bool has_skinning() const noexcept {
         return skinned_prog_.handle != 0 && fallback_bones_.is_valid();
     }
+    [[nodiscard]] std::size_t vram_bytes() const noexcept {
+        return default_white_.vram_bytes() + default_normal_.vram_bytes() +
+               default_mr_.vram_bytes() + fallback_bones_.vram_bytes();
+    }
 
 private:
     struct ProgramState {
