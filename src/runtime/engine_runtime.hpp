@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "audio/audio_engine.hpp"
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
 #include "irige/c_api.h"
@@ -35,6 +36,7 @@ struct RuntimeControlInput {
 struct RuntimeHooks {
     void* user_data{nullptr};
     void* render_user_data{nullptr};
+    bool force_null_audio{false};
     void (*log)(void* user, IrigeLogLevel level, const char* message) noexcept{nullptr};
     void (*on_scene_dirty)(void* user) noexcept{nullptr};
     void (*upload_terrain)(void* render_user, const rhi::MeshDataView& mesh){nullptr};
@@ -90,6 +92,8 @@ public:
     void regenerate_terrain(bool ground_starter_nodes = false);
     void sync_terrain_heightmaps() noexcept;
     void sync_physics_colliders() noexcept;
+    bool sync_audio_source(const scene::SceneNode& node);
+    void sync_all_audio_sources();
     void rebuild_scene_gpu_and_ecs();
     void attach_default_example_scripts();
 
@@ -146,6 +150,8 @@ public:
     [[nodiscard]] const IrigeEcsWorld* ecs_world() const noexcept { return ecs_world_; }
     [[nodiscard]] IrigePhysicsWorld* physics_world() noexcept { return physics_world_; }
     [[nodiscard]] const IrigePhysicsWorld* physics_world() const noexcept { return physics_world_; }
+    [[nodiscard]] audio::AudioEngine& audio_engine() noexcept { return audio_engine_; }
+    [[nodiscard]] const audio::AudioEngine& audio_engine() const noexcept { return audio_engine_; }
 
     [[nodiscard]] SimulationState simulation_state() const noexcept { return sim_state_; }
     [[nodiscard]] bool is_follow_camera_active() const noexcept { return follow_camera_active_; }
@@ -170,6 +176,9 @@ private:
     static std::uint32_t api_spawn_swarm(void* ctx, std::uint32_t count);
     static int api_get_character_grounded(void* ctx, IrigeNodeId node_id);
     static int api_apply_character_impulse(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse);
+    static int api_play_audio_node(void* ctx, std::int32_t node_id);
+    static int api_stop_audio_node(void* ctx, std::int32_t node_id);
+    static int api_set_audio_volume(void* ctx, std::int32_t node_id, float volume);
 
     std::filesystem::path exe_dir_{};
     std::filesystem::path engine_root_{};
@@ -185,6 +194,7 @@ private:
     IrigeEcsWorld* ecs_play_snapshot_{nullptr};
     IrigePhysicsWorld* physics_world_{nullptr};
     scripting::NativeScriptHost script_host_{};
+    audio::AudioEngine audio_engine_{};
 
     SimulationState sim_state_{SimulationState::Stopped};
     bool colliders_dirty_{true};

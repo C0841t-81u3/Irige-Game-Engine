@@ -89,8 +89,18 @@ bool EngineRuntime::init(
         &EngineRuntime::api_spawn_swarm,
         &EngineRuntime::api_get_character_grounded,
         &EngineRuntime::api_apply_character_impulse,
+        &EngineRuntime::api_play_audio_node,
+        &EngineRuntime::api_stop_audio_node,
+        &EngineRuntime::api_set_audio_volume,
     };
     script_host_.init(engine_api, exe_dir_);
+
+    audio::AudioEngineInitDesc audio_desc{};
+    audio_desc.force_null_backend = hooks_.force_null_audio;
+    audio_desc.log_user_data = hooks_.user_data;
+    audio_desc.log_fn = hooks_.log;
+    audio_engine_.init(audio_desc);
+
     sync_terrain_heightmaps();
     return true;
 }
@@ -100,6 +110,7 @@ void EngineRuntime::shutdown() noexcept {
         stop_play_mode();
     }
     script_host_.shutdown();
+    audio_engine_.shutdown();
     if (physics_world_) {
         irige_physics_destroy(physics_world_);
         physics_world_ = nullptr;
@@ -149,6 +160,7 @@ void EngineRuntime::setup_starter_scene() {
         player->character_state.is_grounded = 1u;
     }
     sync_physics_colliders();
+    sync_all_audio_sources();
     respawn_swarm();
     attach_default_example_scripts();
 }
@@ -242,6 +254,10 @@ void EngineRuntime::regenerate_terrain(bool ground_starter_nodes) {
             player->character_state.position[2] = player->transform.position.z;
             player->character_state.is_grounded = 1u;
         }
+        if (scene::SceneNode* beacon = scene_.find_node(scene_.beacon_audio_node_id())) {
+            beacon->transform.position.y =
+                sample_terrain_height(beacon->transform.position.x, beacon->transform.position.z) + 2.5f;
+        }
     }
 
     if (hooks_.on_terrain_stats) {
@@ -290,7 +306,29 @@ void EngineRuntime::sync_physics_colliders() noexcept {
     colliders_dirty_ = false;
 }
 
+bool EngineRuntime::sync_audio_source(const scene::SceneNode& node) {
+    if (node.type != scene::NodeType::AudioSource3D) {
+        audio_engine_.prune_missing_nodes(scene_);
+        return false;
+    }
+    if (node.audio.audio_path[0] == '\0') {
+        return audio_engine_.sync_node_source(node, "");
+    }
+    const std::string resolved = resolve_asset_file(node.audio.audio_path);
+    return audio_engine_.sync_node_source(node, resolved);
+}
+
+void EngineRuntime::sync_all_audio_sources() {
+    audio_engine_.prune_missing_nodes(scene_);
+    for (const scene::SceneNode& node : scene_.nodes()) {
+        if (node.type == scene::NodeType::AudioSource3D) {
+            sync_audio_source(node);
+        }
+    }
+}
+
 void EngineRuntime::rebuild_scene_gpu_and_ecs() {
+    audio_engine_.stop_all();
     regenerate_terrain(false);
     respawn_swarm();
 
@@ -324,6 +362,7 @@ void EngineRuntime::rebuild_scene_gpu_and_ecs() {
         hooks_.resize_shadow_map(hooks_.render_user_data, static_cast<int>(scene_.sun().shadow_resolution));
     }
     scene_.sync_from_sun_to_node();
+    sync_all_audio_sources();
 }
 
 bool EngineRuntime::new_scene() {
@@ -340,6 +379,10 @@ bool EngineRuntime::new_scene() {
     if (scene::SceneNode* player = scene_.find_node(scene_.player_node_id())) {
         player->transform.position.y = sample_terrain_height(
             player->transform.position.x, player->transform.position.z);
+    }
+    if (scene::SceneNode* beacon = scene_.find_node(scene_.beacon_audio_node_id())) {
+        beacon->transform.position.y =
+            sample_terrain_height(beacon->transform.position.x, beacon->transform.position.z) + 2.5f;
     }
     rebuild_scene_gpu_and_ecs();
     attach_default_example_scripts();
@@ -444,11 +487,14 @@ void EngineRuntime::enter_play_mode() {
             follow_camera_active_ = false;
         }
 
+        audio_engine_.stop_all();
+        audio_engine_.start_autoplay(scene_);
         script_host_.start_all(scene_);
         sim_state_ = SimulationState::Playing;
         log_message(IRIGE_LOG_INFO, "[Simulation] Play started");
     } else if (sim_state_ == SimulationState::Paused) {
         script_host_.resume_all();
+        audio_engine_.resume_all();
         sim_state_ = SimulationState::Playing;
         log_message(IRIGE_LOG_INFO, "[Simulation] Resumed");
     }
@@ -457,10 +503,12 @@ void EngineRuntime::enter_play_mode() {
 void EngineRuntime::toggle_pause_mode() {
     if (sim_state_ == SimulationState::Playing) {
         script_host_.pause_all();
+        audio_engine_.pause_all();
         sim_state_ = SimulationState::Paused;
         log_message(IRIGE_LOG_INFO, "[Simulation] Paused");
     } else if (sim_state_ == SimulationState::Paused) {
         script_host_.resume_all();
+        audio_engine_.resume_all();
         sim_state_ = SimulationState::Playing;
         log_message(IRIGE_LOG_INFO, "[Simulation] Resumed");
     }
@@ -471,6 +519,7 @@ void EngineRuntime::stop_play_mode() {
         return;
     }
     script_host_.stop_all();
+    audio_engine_.stop_all();
     follow_camera_active_ = false;
     has_test_char_input_ = false;
     play_input_fwd_ = 0.0f;
@@ -756,6 +805,15 @@ void EngineRuntime::step(
             }
         }
     }
+
+    {
+        core::ScopedProfilePass audio_scope(profiler, core::ProfilePass::Audio);
+        audio_engine_.update(
+            scene_,
+            camera_.position,
+            camera_.forward(),
+            glm::vec3{0.0f, 1.0f, 0.0f});
+    }
 }
 
 scene::LocalBounds EngineRuntime::lookup_bounds_cb(const scene::SceneNode& node, void* user_data) noexcept {
@@ -924,6 +982,50 @@ int EngineRuntime::api_apply_character_impulse(void* ctx, IrigeNodeId node_id, c
         node->character_state.is_grounded = 0u;
     }
     return 1;
+}
+
+int EngineRuntime::api_play_audio_node(void* ctx, std::int32_t node_id) {
+    auto* self = static_cast<EngineRuntime*>(ctx);
+    if (!self || node_id <= 0) {
+        return 0;
+    }
+    const auto id = static_cast<scene::NodeId>(node_id);
+    const scene::SceneNode* node = self->scene_.find_node(id);
+    if (!node || !node->active || node->type != scene::NodeType::AudioSource3D) {
+        return 0;
+    }
+    if (!self->audio_engine_.is_node_loaded(id) && !self->audio_engine_.is_node_failed(id)) {
+        self->sync_audio_source(*node);
+    }
+    return self->audio_engine_.play_node(id) ? 1 : 0;
+}
+
+int EngineRuntime::api_stop_audio_node(void* ctx, std::int32_t node_id) {
+    auto* self = static_cast<EngineRuntime*>(ctx);
+    if (!self || node_id <= 0) {
+        return 0;
+    }
+    const auto id = static_cast<scene::NodeId>(node_id);
+    const scene::SceneNode* node = self->scene_.find_node(id);
+    if (!node || node->type != scene::NodeType::AudioSource3D) {
+        return 0;
+    }
+    return self->audio_engine_.stop_node(id) ? 1 : 0;
+}
+
+int EngineRuntime::api_set_audio_volume(void* ctx, std::int32_t node_id, float volume) {
+    auto* self = static_cast<EngineRuntime*>(ctx);
+    if (!self || node_id <= 0 || !std::isfinite(volume)) {
+        return 0;
+    }
+    const auto id = static_cast<scene::NodeId>(node_id);
+    scene::SceneNode* node = self->scene_.find_node(id);
+    if (!node || node->type != scene::NodeType::AudioSource3D) {
+        return 0;
+    }
+    const float clamped = std::clamp(volume, 0.0f, 4.0f);
+    node->audio.volume = clamped;
+    return self->audio_engine_.set_node_volume(id, node->active ? clamped : 0.0f) ? 1 : 0;
 }
 
 }  // namespace irige::runtime

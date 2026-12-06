@@ -61,6 +61,10 @@ typedef struct IrigeEngineAPI {
 
     int (*get_character_grounded)(void* ctx, IrigeNodeId node_id);
     int (*apply_character_impulse)(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse);
+
+    int (*play_audio_node)(void* ctx, int32_t node_id);
+    int (*stop_audio_node)(void* ctx, int32_t node_id);
+    int (*set_audio_volume)(void* ctx, int32_t node_id, float volume);
 } IrigeEngineAPI;
 
 /** Lifecycle vtable returned by irige_script_entry() in every script library. */

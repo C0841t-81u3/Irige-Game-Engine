@@ -51,6 +51,9 @@ pub struct IrigeEngineAPI {
     pub apply_character_impulse: Option<
         unsafe extern "C" fn(ctx: *mut c_void, node_id: IrigeNodeId, impulse: *const IrigeVec3) -> i32,
     >,
+    pub play_audio_node: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32) -> i32>,
+    pub stop_audio_node: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32) -> i32>,
+    pub set_audio_volume: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32, volume: f32) -> i32>,
 }
 
 #[repr(C)]
