@@ -13,6 +13,7 @@ namespace irige::core {
 enum class ProfilePass : std::size_t {
     EcsStep = 0,
     Physics,
+    Animation,
     Audio,
     CullAndPack,
     ShadowPass,
@@ -28,6 +29,7 @@ inline constexpr std::size_t kProfilePassCount = static_cast<std::size_t>(Profil
     switch (pass) {
         case ProfilePass::EcsStep:     return "ECS Step";
         case ProfilePass::Physics:     return "Physics";
+        case ProfilePass::Animation:   return "Animation";
         case ProfilePass::Audio:       return "Audio";
         case ProfilePass::CullAndPack: return "Cull & Pack";
         case ProfilePass::ShadowPass:  return "Shadow Pass";
