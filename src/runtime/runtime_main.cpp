@@ -287,6 +287,7 @@ int main(int argc, char** argv) {
         glfwTerminate();
         return 1;
     }
+    pipeline->register_services(runtime->service_registry());
 
     bool scene_loaded = false;
     if (!manifest.main_scene.empty()) {

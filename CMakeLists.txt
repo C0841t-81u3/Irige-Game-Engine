@@ -278,23 +278,37 @@ endif()
 set(IRIGE_RUNTIME_SOURCES
     src/animation/animation_player.cpp
     src/assets/asset_streamer.cpp
-    src/assets/gltf_importer.cpp
+    src/assets/asset_streamer_worker.cpp
+    src/assets/gltf_cpu_decode.cpp
+    src/assets/gltf_gpu_upload.cpp
+    src/assets/gltf_skeleton_import.cpp
+    src/assets/gltf_texture_decode.cpp
     src/audio/audio_engine.cpp
+    src/audio/audio_playback.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp
     src/rhi/render_pipeline.cpp
+    src/rhi/render_pipeline_assets.cpp
+    src/rhi/render_pipeline_passes.cpp
     src/rhi/renderer.cpp
     src/rhi/shader_utils.cpp
     src/rhi/shadow_pass.cpp
     src/rhi/texture.cpp
     src/runtime/engine_runtime.cpp
+    src/runtime/runtime_animation.cpp
+    src/runtime/runtime_character_controller.cpp
+    src/runtime/runtime_scripts_bridge.cpp
+    src/runtime/runtime_simulation.cpp
     src/scene/picking.cpp
     src/scene/project_manifest.cpp
     src/scene/scene.cpp
-    src/scene/scene_serializer.cpp
+    src/scene/scene_parse_helpers.cpp
+    src/scene/scene_reader.cpp
+    src/scene/scene_writer.cpp
+    src/scripting/native_library_loader.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
 )
@@ -348,12 +362,20 @@ endif()
 # ---------------------------------------------------------------------------
 set(IRIGE_EDITOR_SOURCES
     src/editor/editor_app.cpp
+    src/editor/editor_menu_toolbar.cpp
+    src/editor/editor_scene_actions.cpp
     src/editor/game_exporter.cpp
+    src/editor/panels/asset_browser_tab.cpp
     src/editor/panels/asset_console_panel.cpp
+    src/editor/panels/console_tab.cpp
+    src/editor/panels/inspector_media_sections.cpp
     src/editor/panels/inspector_panel.cpp
+    src/editor/panels/inspector_world_sections.cpp
+    src/editor/panels/profiler_vram_tab.cpp
     src/editor/panels/scene_tree_panel.cpp
     src/editor/panels/viewport_panel.cpp
     src/editor/project_manager.cpp
+    src/editor/project_scaffolder.cpp
     src/editor/scene_file_dialog.cpp
     src/editor/theme.cpp
     src/editor/undo_stack.cpp
@@ -427,9 +449,19 @@ add_custom_target(rust_day_cycle_script ALL
 include(CTest)
 if(BUILD_TESTING)
     add_executable(irige_tests
-        tests/irige_stage2_tests.cpp
+        tests/test_assets_streaming.cpp
+        tests/test_audio_animation.cpp
+        tests/test_editor_features.cpp
+        tests/test_editor_runtime.cpp
+        tests/test_editor_workspace.cpp
+        tests/test_main.cpp
+        tests/test_physics_ecs.cpp
+        tests/test_rhi_passes.cpp
+        tests/test_scene_serialization.cpp
+        tests/test_scripting_tools.cpp
         ${IRIGE_EDITOR_SOURCES}
     )
+    target_include_directories(irige_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
     target_link_libraries(irige_tests PRIVATE
         irige_runtime_lib

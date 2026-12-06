@@ -11,6 +11,7 @@
 #include "assets/skeleton.hpp"
 #include "audio/audio_engine.hpp"
 #include "core/profiler.hpp"
+#include "core/service_registry.hpp"
 #include "core/timer.hpp"
 #include "irige/c_api.h"
 #include "irige/script_api.h"
@@ -167,6 +168,8 @@ public:
     [[nodiscard]] const IrigePhysicsWorld* physics_world() const noexcept { return physics_world_; }
     [[nodiscard]] audio::AudioEngine& audio_engine() noexcept { return audio_engine_; }
     [[nodiscard]] const audio::AudioEngine& audio_engine() const noexcept { return audio_engine_; }
+    [[nodiscard]] core::EngineServiceRegistry& service_registry() noexcept { return service_registry_; }
+    [[nodiscard]] const core::EngineServiceRegistry& service_registry() const noexcept { return service_registry_; }
 
     [[nodiscard]] SimulationState simulation_state() const noexcept { return sim_state_; }
     [[nodiscard]] bool is_follow_camera_active() const noexcept { return follow_camera_active_; }
@@ -204,6 +207,10 @@ private:
     [[nodiscard]] AnimSlot* acquire_anim_slot(scene::NodeId node_id) noexcept;
     void clear_anim_slots() noexcept;
     void step_animations(float dt, core::FrameProfiler* profiler) noexcept;
+    void step_characters_fixed(float fdt, core::FrameProfiler* profiler) noexcept;
+    void shutdown_scene_service() noexcept;
+    void shutdown_physics_service() noexcept;
+    void register_core_services() noexcept;
 
     static int api_play_audio_node(void* ctx, std::int32_t node_id);
     static int api_stop_audio_node(void* ctx, std::int32_t node_id);
@@ -230,6 +237,12 @@ private:
     scripting::NativeScriptHost script_host_{};
     audio::AudioEngine audio_engine_{};
     std::array<AnimSlot, kMaxAnimatedNodes> anim_slots_{};
+    core::EngineServiceRegistry service_registry_{};
+    core::ServiceAdapter<EngineRuntime, &EngineRuntime::shutdown_scene_service> scene_service_{};
+    core::ServiceAdapter<EngineRuntime, &EngineRuntime::shutdown_physics_service> physics_service_{};
+    core::ServiceAdapter<audio::AudioEngine, &audio::AudioEngine::shutdown> audio_service_{};
+    core::ServiceAdapter<EngineRuntime, &EngineRuntime::clear_anim_slots> animation_service_{};
+    core::ServiceAdapter<scripting::NativeScriptHost, &scripting::NativeScriptHost::shutdown> script_service_{};
 
     SimulationState sim_state_{SimulationState::Stopped};
     bool colliders_dirty_{true};
