@@ -51,6 +51,16 @@ bool ShadowPass::init(const ShadowShaderPaths& paths, int resolution) {
     u_mesh_lvp_      = gl::GetUniformLocation(mesh_prog_, "uLightViewProj");
     u_mesh_model_    = gl::GetUniformLocation(mesh_prog_, "uModel");
 
+    if (!paths.skinned_mesh_vert.empty()) {
+        skinned_mesh_prog_ = build_gl_program_from_files(paths.skinned_mesh_vert, paths.mesh_frag);
+        if (!skinned_mesh_prog_ || !fallback_bones_.init()) {
+            shutdown();
+            return false;
+        }
+        u_skinned_lvp_   = gl::GetUniformLocation(skinned_mesh_prog_, "uLightViewProj");
+        u_skinned_model_ = gl::GetUniformLocation(skinned_mesh_prog_, "uModel");
+    }
+
     if (!create_framebuffer(sanitize_shadow_resolution(resolution))) {
         shutdown();
         return false;
@@ -108,6 +118,7 @@ bool ShadowPass::resize(int resolution) noexcept {
 }
 
 void ShadowPass::shutdown() noexcept {
+    fallback_bones_.shutdown();
     destroy_framebuffer();
     if (terrain_prog_ && gl::DeleteProgram) {
         gl::DeleteProgram(terrain_prog_);
@@ -120,6 +131,10 @@ void ShadowPass::shutdown() noexcept {
     if (mesh_prog_ && gl::DeleteProgram) {
         gl::DeleteProgram(mesh_prog_);
         mesh_prog_ = 0;
+    }
+    if (skinned_mesh_prog_ && gl::DeleteProgram) {
+        gl::DeleteProgram(skinned_mesh_prog_);
+        skinned_mesh_prog_ = 0;
     }
 }
 
@@ -213,18 +228,52 @@ std::uint32_t ShadowPass::draw_instanced_submesh(
     return draw_instanced(instanced_pass, meshes, instances.subspan(0u, clamped), buckets, cmd_scratch);
 }
 
-std::uint32_t ShadowPass::draw_model(const assets::GpuMeshModel& model, const glm::mat4& model_matrix) const noexcept {
+std::uint32_t ShadowPass::draw_model(
+    const assets::GpuMeshModel& model,
+    const glm::mat4& model_matrix,
+    BonePaletteBuffer* bone_palette,
+    std::span<const glm::mat4> skin_matrices) const noexcept {
     if (!is_valid() || !model.is_valid()) {
         return 0u;
     }
-    gl::ProgramUniformMatrix4fv(mesh_prog_, u_mesh_lvp_, 1, GL_FALSE, glm::value_ptr(current_lvp_));
-    gl::ProgramUniformMatrix4fv(mesh_prog_, u_mesh_model_, 1, GL_FALSE, glm::value_ptr(model_matrix));
-    gl::UseProgram(mesh_prog_);
 
+    bool static_bound = false;
+    bool skinned_bound = false;
+    bool bones_uploaded = false;
+    std::uint32_t active_prog = 0u;
     std::uint32_t draws = 0u;
+
     for (const auto& prim : model.primitives) {
         if (!prim.vao || prim.index_count == 0) {
             continue;
+        }
+        const bool use_skinned = prim.skinned && skinned_mesh_prog_ != 0u;
+        const std::uint32_t prog = use_skinned ? skinned_mesh_prog_ : mesh_prog_;
+
+        if (use_skinned) {
+            if (!bones_uploaded) {
+                BonePaletteBuffer* target_buf = bone_palette ? bone_palette : &fallback_bones_;
+                if (!target_buf || !target_buf->upload_and_bind(skin_matrices)) {
+                    continue;
+                }
+                bones_uploaded = true;
+            }
+            if (!skinned_bound) {
+                gl::ProgramUniformMatrix4fv(
+                    skinned_mesh_prog_, u_skinned_lvp_, 1, GL_FALSE, glm::value_ptr(current_lvp_));
+                gl::ProgramUniformMatrix4fv(
+                    skinned_mesh_prog_, u_skinned_model_, 1, GL_FALSE, glm::value_ptr(model_matrix));
+                skinned_bound = true;
+            }
+        } else if (!static_bound) {
+            gl::ProgramUniformMatrix4fv(mesh_prog_, u_mesh_lvp_, 1, GL_FALSE, glm::value_ptr(current_lvp_));
+            gl::ProgramUniformMatrix4fv(mesh_prog_, u_mesh_model_, 1, GL_FALSE, glm::value_ptr(model_matrix));
+            static_bound = true;
+        }
+
+        if (active_prog != prog) {
+            gl::UseProgram(prog);
+            active_prog = prog;
         }
         gl::BindVertexArray(prim.vao);
         gl::DrawElements(GL_TRIANGLES, static_cast<GLsizei>(prim.index_count), GL_UNSIGNED_INT, nullptr);

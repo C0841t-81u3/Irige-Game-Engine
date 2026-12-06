@@ -8,6 +8,7 @@
 
 #include "assets/gltf_importer.hpp"
 #include "irige/c_api.h"
+#include "rhi/bone_palette_buffer.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
 #include "rhi/renderer.hpp"
@@ -21,6 +22,7 @@ struct ShadowShaderPaths {
     std::string instanced_frag;
     std::string mesh_vert;
     std::string mesh_frag;
+    std::string skinned_mesh_vert{};
 };
 
 /// OpenGL 4.5 DSA directional depth shadow map pass (`1024 / 2048 / 4096`) with texel-snapped
@@ -57,7 +59,11 @@ public:
         std::uint32_t submesh_idx,
         std::span<const IrigeInstanceData> instances,
         std::span<DrawElementsIndirectCommand> cmd_scratch) const noexcept;
-    std::uint32_t draw_model(const assets::GpuMeshModel& model, const glm::mat4& model_matrix) const noexcept;
+    std::uint32_t draw_model(
+        const assets::GpuMeshModel& model,
+        const glm::mat4& model_matrix,
+        BonePaletteBuffer* bone_palette = nullptr,
+        std::span<const glm::mat4> skin_matrices = {}) const noexcept;
     void end() noexcept;
 
     [[nodiscard]] bool is_valid() const noexcept {
@@ -91,6 +97,11 @@ private:
     std::uint32_t mesh_prog_{0};
     int u_mesh_lvp_{-1};
     int u_mesh_model_{-1};
+
+    std::uint32_t skinned_mesh_prog_{0};
+    int u_skinned_lvp_{-1};
+    int u_skinned_model_{-1};
+    mutable BonePaletteBuffer fallback_bones_{};
 
     glm::mat4 current_lvp_{1.0f};
 };

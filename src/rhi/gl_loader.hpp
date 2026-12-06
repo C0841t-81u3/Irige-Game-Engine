@@ -122,6 +122,7 @@ extern void (APIENTRY *VertexArrayVertexBuffer)(GLuint vaobj, GLuint bindinginde
 extern void (APIENTRY *VertexArrayElementBuffer)(GLuint vaobj, GLuint buffer);
 extern void (APIENTRY *EnableVertexArrayAttrib)(GLuint vaobj, GLuint index);
 extern void (APIENTRY *VertexArrayAttribFormat)(GLuint vaobj, GLuint attribindex, GLint size, GLenum type, GLboolean normalized, GLuint relativeoffset);
+extern void (APIENTRY *VertexArrayAttribIFormat)(GLuint vaobj, GLuint attribindex, GLint size, GLenum type, GLuint relativeoffset);
 extern void (APIENTRY *VertexArrayAttribBinding)(GLuint vaobj, GLuint attribindex, GLuint bindingindex);
 
 // OpenGL 4.5 Direct State Access (DSA) - Framebuffers, Textures, Renderbuffers

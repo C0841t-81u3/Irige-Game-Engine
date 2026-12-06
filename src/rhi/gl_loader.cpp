@@ -33,6 +33,7 @@ void (APIENTRY *VertexArrayVertexBuffer)(GLuint, GLuint, GLuint, GLsizeiptr, GLs
 void (APIENTRY *VertexArrayElementBuffer)(GLuint, GLuint) = nullptr;
 void (APIENTRY *EnableVertexArrayAttrib)(GLuint, GLuint) = nullptr;
 void (APIENTRY *VertexArrayAttribFormat)(GLuint, GLuint, GLint, GLenum, GLboolean, GLuint) = nullptr;
+void (APIENTRY *VertexArrayAttribIFormat)(GLuint, GLuint, GLint, GLenum, GLuint) = nullptr;
 void (APIENTRY *VertexArrayAttribBinding)(GLuint, GLuint, GLuint) = nullptr;
 
 void (APIENTRY *CreateFramebuffers)(GLsizei, GLuint*) = nullptr;
@@ -133,6 +134,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, VertexArrayElementBuffer, "glVertexArrayElementBuffer");
     ok &= load_fn(loader, EnableVertexArrayAttrib, "glEnableVertexArrayAttrib");
     ok &= load_fn(loader, VertexArrayAttribFormat, "glVertexArrayAttribFormat");
+    ok &= load_fn(loader, VertexArrayAttribIFormat, "glVertexArrayAttribIFormat");
     ok &= load_fn(loader, VertexArrayAttribBinding, "glVertexArrayAttribBinding");
 
     ok &= load_fn(loader, CreateFramebuffers, "glCreateFramebuffers");
