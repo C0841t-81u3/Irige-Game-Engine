@@ -16,9 +16,12 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 
+#include "animation/animation_player.hpp"
 #include "assets/gltf_importer.hpp"
+#include "assets/skeleton.hpp"
 #include "audio/audio_engine.hpp"
 #include "core/arena.hpp"
 #include "core/profiler.hpp"
@@ -28,6 +31,7 @@
 #include "editor/project_manager.hpp"
 #include "irige/c_api.h"
 #include "irige/script_api.h"
+#include "rhi/bone_palette_buffer.hpp"
 #include "rhi/framebuffer.hpp"
 #include "rhi/gl_loader.hpp"
 #include "rhi/instanced_pass.hpp"
@@ -387,6 +391,7 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
         &test_api_set_transform,
         &test_api_get_sun,
         &test_api_set_sun,
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -935,6 +940,119 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     sample_model.destroy();
     mesh_pass.shutdown();
     shadow_pass.shutdown();
+
+    // Stage 9: GPU Skeletal Skinning + Animated Shadow Map verification
+    {
+        irige::assets::GpuMeshModel char_model;
+        std::string char_err;
+        IRIGE_CHECK(irige::assets::GltfImporter::load(
+            project_root / "assets" / "models" / "sample_character.glb", char_model, char_err));
+        IRIGE_CHECK(char_model.is_valid());
+        IRIGE_CHECK(char_model.is_skinned());
+        IRIGE_CHECK(char_model.primitives.size() == 1u);
+        IRIGE_CHECK(char_model.primitives[0].skinned);
+        IRIGE_CHECK(char_model.skeleton.bone_count() == 8u);
+        IRIGE_CHECK(char_model.skeleton.clips.size() == 2u);
+
+        irige::rhi::BonePaletteBuffer bone_buf;
+        IRIGE_CHECK(bone_buf.init());
+
+        irige::rhi::ShadowPass sk_shadow;
+        irige::rhi::ShadowShaderPaths sk_shadow_paths = shadow_paths;
+        sk_shadow_paths.skinned_mesh_vert = (project_root / "shaders" / "shadow_skinned.vert").string();
+        IRIGE_CHECK(sk_shadow.init(sk_shadow_paths, 1024));
+
+        irige::rhi::MeshPass sk_mesh;
+        IRIGE_CHECK(sk_mesh.init(
+            (project_root / "shaders" / "pbr_mesh.vert").string(),
+            (project_root / "shaders" / "pbr_skinned.vert").string(),
+            (project_root / "shaders" / "pbr_mesh.frag").string()));
+        IRIGE_CHECK(sk_mesh.has_skinning());
+
+        irige::animation::AnimationPlayer anim_eval;
+        anim_eval.reset_to_bind(&char_model.skeleton);
+
+        const glm::mat4 char_world{1.0f};
+        const glm::vec3 sk_sun_dir = glm::normalize(glm::vec3{0.0f, 1.0f, 1.0f});
+        const glm::mat4 sk_lvp = sk_shadow.compute_light_view_proj(sk_sun_dir, glm::vec3{0.0f}, 12.0f);
+
+        auto render_skinned_probe = [&](int clip_idx, float time_sec, bool shadow_view) -> std::uint64_t {
+            bone_buf.begin_frame();
+            anim_eval.play_clip(clip_idx, true);
+            anim_eval.set_time(&char_model.skeleton, time_sec);
+
+            sk_shadow.begin(sk_lvp);
+            sk_shadow.draw_terrain(*renderer, glm::mat4{1.0f});
+            sk_shadow.draw_model(char_model, char_world, &bone_buf, anim_eval.skin_matrices());
+            sk_shadow.end();
+
+            irige::scene::Camera probe_cam;
+            if (shadow_view) {
+                probe_cam.position = glm::vec3{0.0f, 6.0f, -1.6f};
+                probe_cam.yaw_deg = -90.0f;
+                probe_cam.pitch_deg = -85.0f;
+            } else {
+                probe_cam.position = glm::vec3{0.0f, 1.1f, 3.6f};
+                probe_cam.yaw_deg = -90.0f;
+                probe_cam.pitch_deg = -4.0f;
+            }
+
+            irige::rhi::FrameUniforms pf{};
+            pf.view_proj = probe_cam.projection_matrix(1.0f) * probe_cam.view_matrix();
+            pf.model = glm::mat4{1.0f};
+            pf.light_view_proj = sk_lvp;
+            pf.camera_pos = probe_cam.position;
+            pf.sun_dir = sk_sun_dir;
+            pf.sun_color = glm::vec3{3.2f, 2.5f, 1.8f};
+            pf.fog_density = 0.0f;
+            pf.shadow_map_texture = sk_shadow.depth_texture();
+            pf.shadow_enabled = 1.0f;
+            pf.shadow_bias = 0.0015f;
+
+            fbo.bind();
+            renderer->resize(256, 256);
+            renderer->begin_frame();
+            renderer->draw_terrain(pf);
+            sk_mesh.draw_model(
+                pf,
+                char_model,
+                char_world,
+                glm::vec3{1.0f},
+                1.0f,
+                1.0f,
+                &bone_buf,
+                anim_eval.skin_matrices());
+            std::vector<std::uint8_t> rgba(256u * 256u * 4u, 0u);
+            irige::rhi::gl::ReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            fbo.unbind();
+
+            std::uint64_t hash = 14695981039346656037ull;
+            for (std::size_t i = 0; i < rgba.size(); i += 4u) {
+                hash ^= rgba[i];
+                hash *= 1099511628211ull;
+                hash ^= rgba[i + 1u];
+                hash *= 1099511628211ull;
+                hash ^= rgba[i + 2u];
+                hash *= 1099511628211ull;
+            }
+            return hash;
+        };
+
+        const std::uint64_t idle_color = render_skinned_probe(0, 0.0f, false);
+        const std::uint64_t run_color = render_skinned_probe(1, 0.20f, false);
+        IRIGE_CHECK(idle_color != run_color);
+
+        const std::uint64_t idle_shadow = render_skinned_probe(0, 0.0f, true);
+        const std::uint64_t run_shadow = render_skinned_probe(1, 0.20f, true);
+        IRIGE_CHECK(idle_shadow != run_shadow);
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+        char_model.destroy();
+        sk_mesh.shutdown();
+        sk_shadow.shutdown();
+        bone_buf.shutdown();
+    }
+
     inst_pass.shutdown();
     mesh_lib.destroy();
     fbo.destroy();
@@ -988,6 +1106,12 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(pillar_node != nullptr);
     const auto* pillar_gpu = editor.cached_model(pillar_node->model_cache_idx);
     IRIGE_CHECK(pillar_gpu != nullptr && pillar_gpu->total_triangles == 32u);
+
+    IRIGE_CHECK(std::string_view(player_init->asset_path) == "assets/models/sample_character.glb");
+    const auto* player_gpu = editor.cached_model(player_init->model_cache_idx);
+    IRIGE_CHECK(player_gpu != nullptr && player_gpu->is_skinned());
+    IRIGE_CHECK(player_gpu->skeleton.bone_count() == 8u);
+    IRIGE_CHECK(player_gpu->skeleton.clips.size() == 2u);
 
     // Warm up dockspace + ImGui buffers across initial frames
     for (int i = 0; i < 4; ++i) {
@@ -1122,10 +1246,11 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     IRIGE_CHECK(editor.is_follow_camera_active());
     const float cam_z_after_play_start = editor.camera().position.z;
 
-    // Prime 1 frame so Playing button/state stabilizes, then verify zero allocs while sprinting in third-person Play
+    // Prime 1 frame so Playing button/state stabilizes (Player accelerates >0.35 m/s -> Idle->Run blend starts)
     editor.set_character_test_input(1.0f, 0.0f, true, false);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     editor.tick_and_render(arena, timer);
+    IRIGE_CHECK(editor.scene().find_node(editor.scene().player_node_id())->animation.clip_index == 1);
 
     g_cpp_new_allocs.store(0, std::memory_order_relaxed);
     g_imgui_allocs.store(0, std::memory_order_relaxed);
@@ -1477,6 +1602,11 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     player->character.shoulder_offset = 0.75f;
     player->character.follow_camera = false;
     player->albedo_tint = glm::vec3{0.35f, 0.80f, 0.65f};
+    player->animation.clip_index = 1;
+    player->animation.playback_speed = 1.65f;
+    player->animation.crossfade_duration = 0.35f;
+    player->animation.looping = false;
+    player->animation.playing = false;
 
     const irige::scene::NodeId child_id = src_scene.add_node(
         "PillarChild", irige::scene::NodeType::Empty, pillar->id);
@@ -1538,6 +1668,12 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     IRIGE_CHECK(std::abs(dst_player->character.shoulder_offset - 0.75f) < 1e-4f);
     IRIGE_CHECK(!dst_player->character.follow_camera);
     IRIGE_CHECK(std::abs(dst_player->albedo_tint.x - 0.35f) < 1e-4f);
+    IRIGE_CHECK(std::string_view(dst_player->asset_path) == "assets/models/sample_character.glb");
+    IRIGE_CHECK(dst_player->animation.clip_index == 1);
+    IRIGE_CHECK(std::abs(dst_player->animation.playback_speed - 1.65f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_player->animation.crossfade_duration - 0.35f) < 1e-4f);
+    IRIGE_CHECK(!dst_player->animation.looping);
+    IRIGE_CHECK(!dst_player->animation.playing);
 
     const auto* dst_beacon = dst_scene.find_node(dst_scene.beacon_audio_node_id());
     const auto* dst_ambient = dst_scene.find_node_by_name("AmbientAudio");
@@ -1713,6 +1849,8 @@ int test_project_manager(const std::filesystem::path& project_root) {
     IRIGE_CHECK(fs::exists(tmp_proj / "project.irige", ec));
     IRIGE_CHECK(fs::exists(tmp_proj / "scenes" / "main.irige", ec));
     IRIGE_CHECK(fs::is_directory(tmp_proj / "assets" / "models", ec));
+    IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "models" / "sample_pillar.glb", ec));
+    IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "models" / "sample_character.glb", ec));
     IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "audio" / "beacon_chime.wav", ec));
     IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "audio" / "ambient_pad.wav", ec));
     IRIGE_CHECK(fs::is_directory(tmp_proj / "scripts", ec));
@@ -2000,18 +2138,130 @@ int test_audio_engine_null_backend(const std::filesystem::path& project_root) {
     return 0;
 }
 
+int test_skeletal_animation_cpu(const std::filesystem::path& project_root) {
+    irige::assets::Skeleton skel;
+    std::string err;
+    IRIGE_CHECK(irige::assets::GltfImporter::load_skeleton_only(
+        project_root / "assets" / "models" / "sample_character.glb", skel, err));
+    IRIGE_CHECK(!skel.empty());
+    IRIGE_CHECK(skel.bone_count() == 8u);
+    IRIGE_CHECK(skel.find_joint("Root") == 0);
+    IRIGE_CHECK(skel.find_joint("Pelvis") >= 0);
+    IRIGE_CHECK(skel.find_joint("Spine") >= 0);
+    IRIGE_CHECK(skel.find_joint("Head") >= 0);
+    IRIGE_CHECK(skel.find_joint("LeftArm") >= 0);
+    IRIGE_CHECK(skel.find_joint("RightArm") >= 0);
+    IRIGE_CHECK(skel.find_joint("LeftLeg") >= 0);
+    IRIGE_CHECK(skel.find_joint("RightLeg") >= 0);
+
+    // Topological parent-before-child ordering guarantee
+    for (std::size_t i = 0; i < skel.joints.size(); ++i) {
+        IRIGE_CHECK(skel.joints[i].parent_index < static_cast<int>(i));
+    }
+
+    IRIGE_CHECK(skel.clips.size() == 2u);
+    IRIGE_CHECK(std::string_view(skel.clips[0].name) == "Idle");
+    IRIGE_CHECK(std::string_view(skel.clips[1].name) == "Run");
+    IRIGE_CHECK(skel.clips[0].duration >= 1.5f);
+    IRIGE_CHECK(skel.clips[1].duration >= 0.5f);
+
+    irige::animation::AnimationPlayer player;
+    player.reset_to_bind(&skel);
+    IRIGE_CHECK(player.active_bone_count() == 8u);
+    for (const glm::mat4& m : player.skin_matrices()) {
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                IRIGE_CHECK(std::isfinite(m[c][r]));
+            }
+        }
+    }
+
+    player.play_clip(0, true);
+    player.set_time(&skel, 0.0f);
+    const int left_arm_idx = skel.find_joint("LeftArm");
+    IRIGE_CHECK(left_arm_idx >= 0);
+    const glm::mat4 idle_arm_t0 = player.skin_matrices()[static_cast<std::size_t>(left_arm_idx)];
+
+    player.set_time(&skel, 0.6f);
+    const glm::mat4 idle_arm_t6 = player.skin_matrices()[static_cast<std::size_t>(left_arm_idx)];
+    float idle_diff = 0.0f;
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            idle_diff += std::abs(idle_arm_t6[c][r] - idle_arm_t0[c][r]);
+        }
+    }
+    IRIGE_CHECK(idle_diff > 1e-3f);
+
+    // Crossfade blending + strict zero-allocation check inside step() & evaluate_pose()
+    player.crossfade_to(1, 0.4f);
+    player.set_playing(true);
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    player.step(&skel, 0.1f);
+    IRIGE_CHECK(player.is_blending());
+    IRIGE_CHECK(player.previous_clip() == 0);
+    IRIGE_CHECK(player.current_clip() == 1);
+    IRIGE_CHECK(player.blend_alpha() > 0.15f && player.blend_alpha() < 0.85f);
+    player.step(&skel, 0.4f);
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(!player.is_blending());
+
+    // Shortest-path SLERP check across antipodal negative-dot quaternions
+    {
+        irige::assets::Skeleton slerp_skel;
+        irige::assets::BoneJoint j{};
+        irige::assets::Skeleton::copy_label(j.name, "Root");
+        slerp_skel.joints.push_back(j);
+
+        irige::assets::AnimationClip c{};
+        irige::assets::Skeleton::copy_label(c.name, "AntipodalSlerp");
+        c.duration = 1.0f;
+        irige::assets::JointChannel ch{};
+        const glm::quat q0{1.0f, 0.0f, 0.0f, 0.0f};
+        const glm::quat q1_neg = glm::normalize(glm::quat{-std::cos(0.1f), 0.0f, std::sin(0.1f), 0.0f});
+        ch.rotation_keys = {{0.0f, q0}, {1.0f, q1_neg}};
+        c.channels.push_back(ch);
+        slerp_skel.clips.push_back(c);
+
+        irige::animation::AnimationPlayer sp;
+        sp.reset_to_bind(&slerp_skel);
+        sp.play_clip(0, true);
+        sp.set_time(&slerp_skel, 0.5f);
+        const glm::mat4 m = sp.skin_matrices()[0];
+        IRIGE_CHECK(m[2][2] > 0.98f);
+    }
+
+    std::cout << "[PASS] test_skeletal_animation_cpu\n";
+    return 0;
+}
+
 int test_engine_runtime_headless(
     const std::filesystem::path& exe_dir,
     const std::filesystem::path& project_root) {
+    irige::assets::Skeleton char_skel;
+    std::string skel_err;
+    IRIGE_CHECK(irige::assets::GltfImporter::load_skeleton_only(
+        project_root / "assets" / "models" / "sample_character.glb", char_skel, skel_err));
+
     irige::runtime::EngineRuntime rt;
     irige::editor::ConsoleLog console;
     irige::runtime::RuntimeHooks hooks{};
     hooks.user_data = &console;
+    hooks.render_user_data = &char_skel;
     hooks.force_null_audio = true;
     hooks.log = [](void* user, IrigeLogLevel level, const char* msg) noexcept {
         if (auto* log = static_cast<irige::editor::ConsoleLog*>(user); log && msg) {
             log->push(level, 0.0, msg, false);
         }
+    };
+    hooks.lookup_node_skeleton = [](void* user, const irige::scene::SceneNode& node) noexcept
+        -> const irige::assets::Skeleton* {
+        if (std::string_view(node.asset_path) == "assets/models/sample_character.glb") {
+            return static_cast<const irige::assets::Skeleton*>(user);
+        }
+        return nullptr;
     };
     IRIGE_CHECK(rt.init(exe_dir, project_root, project_root, irige::rhi::QualityPreset::Low, hooks));
     rt.setup_starter_scene();
@@ -2068,6 +2318,23 @@ int test_engine_runtime_headless(
     IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::EcsStep).smoothed_ms > 0.0);
     IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Physics).smoothed_ms > 0.0);
     IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Audio).smoothed_ms > 0.0);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Animation).raw_ms >= 0.0);
+
+    const auto* player_mid_node = rt.scene().find_node(rt.scene().player_node_id());
+    IRIGE_CHECK(player_mid_node != nullptr);
+    IRIGE_CHECK(player_mid_node->animation.clip_index == 1);  // Auto-blended Idle -> Run
+    const auto* player_anim = rt.find_animation_player(rt.scene().player_node_id());
+    IRIGE_CHECK(player_anim != nullptr && player_anim->active_bone_count() == 8u);
+    IRIGE_CHECK(player_anim->current_clip() == 1);
+
+    // Stopping input decelerates below 0.35 m/s and auto-blends Run -> Idle
+    rt.set_character_test_input(0.0f, 0.0f, false, false);
+    for (int i = 0; i < 30; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        timer.tick();
+        rt.step(timer, ctrl, &profiler);
+    }
+    IRIGE_CHECK(rt.scene().find_node(rt.scene().player_node_id())->animation.clip_index == 0);
 
     const glm::vec3 player_mid = rt.scene().find_node(rt.scene().player_node_id())->transform.position;
     IRIGE_CHECK(player_mid.z < player_before.z - 0.1f);
@@ -2113,6 +2380,37 @@ int test_engine_runtime_headless(
         rt.audio_engine().prune_missing_nodes(rt.scene());
     }
 
+    // Stage 9: Verify native script play_animation via IrigeEngineAPI
+    {
+        const auto anim_prop_id = rt.scene().add_node(
+            "AnimatedProp", irige::scene::NodeType::MeshInstance, rt.scene().root_id());
+        IRIGE_CHECK(anim_prop_id != irige::scene::kInvalidNodeId);
+        auto* anim_prop = rt.scene().find_node(anim_prop_id);
+        IRIGE_CHECK(anim_prop != nullptr);
+        irige::scene::Scene::set_node_asset(*anim_prop, "assets/models/sample_character.glb");
+        anim_prop->animation.clip_index = 0;
+        anim_prop->animation.playing = true;
+        rt.sync_node_animation(*anim_prop);
+
+        irige::scene::Scene::set_node_script(*anim_prop, "fixtures/irige_anim_script_fixture");
+        IRIGE_CHECK(rt.script_host().sync_node(
+            anim_prop->id, anim_prop->script_path, true, false, true));
+
+        rt.enter_play_mode();
+        const auto* prop_player = rt.find_animation_player(anim_prop_id);
+        IRIGE_CHECK(prop_player != nullptr);
+        IRIGE_CHECK(prop_player->current_clip() == 1);
+        IRIGE_CHECK(prop_player->is_blending());
+        IRIGE_CHECK(anim_prop->animation.clip_index == 1);
+
+        rt.stop_play_mode();
+        IRIGE_CHECK(anim_prop->animation.clip_index == 0);
+
+        rt.script_host().unload_node(anim_prop_id);
+        rt.scene().remove_node(anim_prop_id);
+        rt.sync_all_animations(false);
+    }
+
     rt.shutdown();
     std::cout << "[PASS] test_engine_runtime_headless\n";
     return 0;
@@ -2141,9 +2439,10 @@ int main(int argc, char** argv) {
     if (test_project_manager(project_root) != 0) return 1;
     if (test_physics_spatial_hash_and_character() != 0) return 1;
     if (test_audio_engine_null_backend(project_root) != 0) return 1;
+    if (test_skeletal_animation_cpu(project_root) != 0) return 1;
     if (test_engine_runtime_headless(exe_dir, project_root) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 8 TESTS PASSED\n";
+    std::cout << "ALL STAGE 9 TESTS PASSED\n";
     return 0;
 }

@@ -276,6 +276,7 @@ endif()
 # Engine executable target
 # ---------------------------------------------------------------------------
 set(IRIGE_ENGINE_COMMON_SOURCES
+    src/animation/animation_player.cpp
     src/assets/gltf_importer.cpp
     src/audio/audio_engine.cpp
     src/editor/editor_app.cpp
@@ -411,7 +412,8 @@ if(BUILD_TESTING)
     add_library(irige_missing_entry_fixture SHARED tests/missing_entry_script.cpp)
     add_library(irige_ecs_script_fixture SHARED tests/ecs_script_fixture.cpp)
     add_library(irige_audio_script_fixture SHARED tests/audio_script_fixture.cpp)
-    foreach(fixture_target IN ITEMS irige_bad_abi_fixture irige_missing_entry_fixture irige_ecs_script_fixture irige_audio_script_fixture)
+    add_library(irige_anim_script_fixture SHARED tests/anim_script_fixture.cpp)
+    foreach(fixture_target IN ITEMS irige_bad_abi_fixture irige_missing_entry_fixture irige_ecs_script_fixture irige_audio_script_fixture irige_anim_script_fixture)
         target_include_directories(${fixture_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
         set_target_properties(${fixture_target} PROPERTIES
             LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:irige_tests>/fixtures"
@@ -443,6 +445,7 @@ if(BUILD_TESTING)
         irige_missing_entry_fixture
         irige_ecs_script_fixture
         irige_audio_script_fixture
+        irige_anim_script_fixture
     )
     add_test(NAME irige_stage2_tests COMMAND irige_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
