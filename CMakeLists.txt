@@ -449,9 +449,19 @@ add_custom_target(rust_day_cycle_script ALL
 include(CTest)
 if(BUILD_TESTING)
     add_executable(irige_tests
-        tests/irige_stage2_tests.cpp
+        tests/test_assets_streaming.cpp
+        tests/test_audio_animation.cpp
+        tests/test_editor_features.cpp
+        tests/test_editor_runtime.cpp
+        tests/test_editor_workspace.cpp
+        tests/test_main.cpp
+        tests/test_physics_ecs.cpp
+        tests/test_rhi_passes.cpp
+        tests/test_scene_serialization.cpp
+        tests/test_scripting_tools.cpp
         ${IRIGE_EDITOR_SOURCES}
     )
+    target_include_directories(irige_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
     target_link_libraries(irige_tests PRIVATE
         irige_runtime_lib
