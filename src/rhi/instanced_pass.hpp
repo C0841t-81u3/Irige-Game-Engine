@@ -23,12 +23,17 @@ struct DrawElementsIndirectCommand {
 static_assert(sizeof(DrawElementsIndirectCommand) == 20, "DrawElementsIndirectCommand must be 20 bytes");
 static_assert(sizeof(IrigeInstanceData) == 80, "IrigeInstanceData must match GLSL std430 layout (80 bytes)");
 
-/// Pre-allocated OpenGL 4.5 DSA SSBO + Indirect Command Buffer pass rendering up to
-/// 16,384 entities across all megabuffer meshes in a single `glMultiDrawElementsIndirect` call.
+/// Pre-allocated triple-buffered OpenGL 4.5 DSA ring SSBO + ring Indirect Command Buffer pass
+/// rendering up to 16,384 entities across all megabuffer meshes in a single `glMultiDrawElementsIndirect` call
+/// without overwriting in-flight GPU ranges across Shadow & Color passes or across 3 frames in flight.
 class InstancedPass {
 public:
     static constexpr std::size_t kMaxInstances = IRIGE_ECS_MAX_ENTITIES;
     static constexpr std::size_t kMeshBuckets = IRIGE_ECS_MESH_COUNT;
+    static constexpr std::size_t kRingFrames = 3u;
+    static constexpr std::size_t kMaxBatchesPerFrame = 8u;
+    static constexpr std::size_t kMaxFrameInstances = kMaxInstances * 2u + 512u;
+    static constexpr std::size_t kMaxFrameCommands = kMeshBuckets * kMaxBatchesPerFrame;
 
     InstancedPass() = default;
     ~InstancedPass();
@@ -36,24 +41,28 @@ public:
     InstancedPass(const InstancedPass&) = delete;
     InstancedPass& operator=(const InstancedPass&) = delete;
 
-    /// Compiles instanced PBR shaders and allocates immutable-size GPU SSBO + indirect buffers.
+    /// Compiles instanced PBR shaders and allocates immutable triple-buffered GPU ring SSBO + indirect buffers.
     bool init(const std::string& vert_shader_path, const std::string& frag_shader_path);
 
     /// Releases GPU program, SSBO, and indirect command buffer.
     void shutdown() noexcept;
 
-    /// Uploads only the visible packed instances and active indirect commands, returning active command count.
+    /// Advances the triple-buffered ring slice for a new frame (zero-stall across Shadow/Color passes).
+    void begin_frame() noexcept;
+
+    /// Appends visible packed instances and indirect commands to the next aligned ring slot without
+    /// overwriting any earlier batch in the same frame, returning active command count.
     std::size_t upload_batch(
         const MeshLibrary& meshes,
         std::span<const IrigeInstanceData> visible_instances,
         std::span<const IrigeDrawBucket> buckets,
         std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept;
 
-    /// Issues 1 `glMultiDrawElementsIndirect` call using the currently uploaded SSBO + indirect buffer
-    /// and an already-bound shader program (used by both color and shadow depth passes).
+    /// Binds the active ring SSBO sub-range via `glBindBufferRange` and issues 1 `glMultiDrawElementsIndirect`
+    /// call at the active indirect command offset using the already-bound shader program.
     void dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept;
 
-    /// Uploads only the visible packed instances and issues 1 `glMultiDrawElementsIndirect` call.
+    /// Uploads only the visible packed instances into the next ring slot and issues 1 `glMultiDrawElementsIndirect` call.
     /// Returns the number of draw calls submitted (0 if no visible instances, 1 otherwise).
     std::uint32_t render(
         const FrameUniforms& frame,
@@ -75,12 +84,31 @@ public:
         return program_ != 0 && ssbo_ != 0 && indirect_buf_ != 0;
     }
     [[nodiscard]] std::size_t vram_bytes() const noexcept { return vram_bytes_; }
+    [[nodiscard]] std::size_t ring_frame() const noexcept { return ring_frame_; }
+    [[nodiscard]] std::size_t ssbo_offset_alignment() const noexcept { return ssbo_offset_align_; }
+    [[nodiscard]] std::size_t ssbo_frame_stride() const noexcept { return ssbo_frame_stride_; }
+    [[nodiscard]] std::size_t current_ssbo_offset() const noexcept { return active_ssbo_offset_; }
+    [[nodiscard]] std::size_t current_ssbo_size() const noexcept { return active_ssbo_size_; }
+    [[nodiscard]] std::size_t current_indirect_offset() const noexcept { return active_indirect_offset_; }
 
 private:
     std::uint32_t program_{0};
     std::uint32_t ssbo_{0};
     std::uint32_t indirect_buf_{0};
     std::size_t vram_bytes_{0};
+
+    // Triple-buffered ring allocation state
+    std::size_t ssbo_offset_align_{256u};
+    std::size_t ssbo_frame_stride_{0};
+    std::size_t indirect_frame_stride_{0};
+    std::size_t ring_frame_{0};
+    std::size_t ssbo_cursor_{0};
+    std::size_t ssbo_frame_end_{0};
+    std::size_t indirect_cursor_{0};
+    std::size_t indirect_frame_end_{0};
+    std::size_t active_ssbo_offset_{0};
+    std::size_t active_ssbo_size_{0};
+    std::size_t active_indirect_offset_{0};
 
     int u_view_proj_{-1};
     int u_light_view_proj_{-1};

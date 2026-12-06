@@ -83,6 +83,7 @@ inline constexpr GLenum GL_DEPTH_STENCIL_ATTACHMENT  = 0x821A;
 inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
 inline constexpr GLbitfield GL_DYNAMIC_STORAGE_BIT   = 0x0100;
 inline constexpr GLenum GL_SHADER_STORAGE_BUFFER     = 0x90D2;
+inline constexpr GLenum GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT = 0x90DF;
 inline constexpr GLenum GL_DRAW_INDIRECT_BUFFER      = 0x8F3F;
 
 namespace irige::rhi::gl {
@@ -103,6 +104,7 @@ extern void (APIENTRY *PolygonMode)(GLenum face, GLenum mode);
 extern void (APIENTRY *PolygonOffset)(GLfloat factor, GLfloat units);
 extern void (APIENTRY *ColorMask)(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
 extern const unsigned char* (APIENTRY *GetString)(GLenum name);
+extern void (APIENTRY *GetIntegerv)(GLenum pname, GLint* data);
 extern void (APIENTRY *ReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels);
 
 // OpenGL 4.5 Direct State Access (DSA) - Buffers & VAOs
@@ -113,6 +115,7 @@ extern void (APIENTRY *CreateBuffers)(GLsizei n, GLuint* buffers);
 extern void (APIENTRY *DeleteBuffers)(GLsizei n, const GLuint* buffers);
 extern void (APIENTRY *BindBuffer)(GLenum target, GLuint buffer);
 extern void (APIENTRY *BindBufferBase)(GLenum target, GLuint index, GLuint buffer);
+extern void (APIENTRY *BindBufferRange)(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size);
 extern void (APIENTRY *NamedBufferStorage)(GLuint buffer, GLsizeiptr size, const void* data, GLbitfield flags);
 extern void (APIENTRY *NamedBufferSubData)(GLuint buffer, GLintptr offset, GLsizeiptr size, const void* data);
 extern void (APIENTRY *VertexArrayVertexBuffer)(GLuint vaobj, GLuint bindingindex, GLuint buffer, GLsizeiptr offset, GLsizei stride);

@@ -16,6 +16,7 @@ void (APIENTRY *PolygonMode)(GLenum, GLenum) = nullptr;
 void (APIENTRY *PolygonOffset)(GLfloat, GLfloat) = nullptr;
 void (APIENTRY *ColorMask)(GLboolean, GLboolean, GLboolean, GLboolean) = nullptr;
 const unsigned char* (APIENTRY *GetString)(GLenum) = nullptr;
+void (APIENTRY *GetIntegerv)(GLenum, GLint*) = nullptr;
 void (APIENTRY *ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) = nullptr;
 
 void (APIENTRY *CreateVertexArrays)(GLsizei, GLuint*) = nullptr;
@@ -25,6 +26,7 @@ void (APIENTRY *CreateBuffers)(GLsizei, GLuint*) = nullptr;
 void (APIENTRY *DeleteBuffers)(GLsizei, const GLuint*) = nullptr;
 void (APIENTRY *BindBuffer)(GLenum, GLuint) = nullptr;
 void (APIENTRY *BindBufferBase)(GLenum, GLuint, GLuint) = nullptr;
+void (APIENTRY *BindBufferRange)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr) = nullptr;
 void (APIENTRY *NamedBufferStorage)(GLuint, GLsizeiptr, const void*, GLbitfield) = nullptr;
 void (APIENTRY *NamedBufferSubData)(GLuint, GLintptr, GLsizeiptr, const void*) = nullptr;
 void (APIENTRY *VertexArrayVertexBuffer)(GLuint, GLuint, GLuint, GLsizeiptr, GLsizei) = nullptr;
@@ -114,6 +116,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, PolygonOffset, "glPolygonOffset");
     ok &= load_fn(loader, ColorMask, "glColorMask");
     ok &= load_fn(loader, GetString, "glGetString");
+    ok &= load_fn(loader, GetIntegerv, "glGetIntegerv");
     ok &= load_fn(loader, ReadPixels, "glReadPixels");
 
     ok &= load_fn(loader, CreateVertexArrays, "glCreateVertexArrays");
@@ -123,6 +126,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, DeleteBuffers, "glDeleteBuffers");
     ok &= load_fn(loader, BindBuffer, "glBindBuffer");
     ok &= load_fn(loader, BindBufferBase, "glBindBufferBase");
+    ok &= load_fn(loader, BindBufferRange, "glBindBufferRange");
     ok &= load_fn(loader, NamedBufferStorage, "glNamedBufferStorage");
     ok &= load_fn(loader, NamedBufferSubData, "glNamedBufferSubData");
     ok &= load_fn(loader, VertexArrayVertexBuffer, "glVertexArrayVertexBuffer");

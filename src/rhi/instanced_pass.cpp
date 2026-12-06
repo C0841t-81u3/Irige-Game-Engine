@@ -9,15 +9,27 @@
 
 namespace irige::rhi {
 
+namespace {
+
+[[nodiscard]] constexpr std::size_t align_up(std::size_t value, std::size_t alignment) noexcept {
+    if (alignment <= 1u) {
+        return value;
+    }
+    const std::size_t rem = value % alignment;
+    return (rem == 0u) ? value : (value + (alignment - rem));
+}
+
+}  // namespace
+
 InstancedPass::~InstancedPass() {
     shutdown();
 }
 
 bool InstancedPass::init(const std::string& vert_shader_path, const std::string& frag_shader_path) {
     if (!gl::CreateBuffers || !gl::NamedBufferStorage || !gl::NamedBufferSubData ||
-        !gl::BindBuffer || !gl::BindBufferBase || !gl::MultiDrawElementsIndirect ||
-        !gl::GetUniformLocation || !gl::ProgramUniformMatrix4fv ||
-        !gl::ProgramUniform3fv || !gl::ProgramUniform1f) {
+        !gl::BindBuffer || !gl::BindBufferBase || !gl::BindBufferRange ||
+        !gl::MultiDrawElementsIndirect || !gl::GetUniformLocation ||
+        !gl::ProgramUniformMatrix4fv || !gl::ProgramUniform3fv || !gl::ProgramUniform1f) {
         return false;
     }
 
@@ -38,14 +50,40 @@ bool InstancedPass::init(const std::string& vert_shader_path, const std::string&
     u_shadow_enabled_  = gl::GetUniformLocation(program_, "uShadowEnabled");
     u_shadow_bias_     = gl::GetUniformLocation(program_, "uShadowBias");
 
-    const std::size_t ssbo_bytes = kMaxInstances * sizeof(IrigeInstanceData);
-    const std::size_t indirect_bytes = kMeshBuckets * sizeof(DrawElementsIndirectCommand);
+    GLint raw_align = 256;
+    if (gl::GetIntegerv) {
+        gl::GetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &raw_align);
+    }
+    ssbo_offset_align_ = std::max<std::size_t>(
+        256u,
+        (raw_align > 0) ? static_cast<std::size_t>(raw_align) : 256u);
+
+    const std::size_t raw_frame_ssbo =
+        kMaxFrameInstances * sizeof(IrigeInstanceData) +
+        kMaxBatchesPerFrame * ssbo_offset_align_;
+    ssbo_frame_stride_ = align_up(raw_frame_ssbo, ssbo_offset_align_);
+    const std::size_t ssbo_bytes = ssbo_frame_stride_ * kRingFrames;
+
+    const std::size_t raw_frame_indirect =
+        kMaxFrameCommands * sizeof(DrawElementsIndirectCommand) +
+        kMaxBatchesPerFrame * 16u;
+    indirect_frame_stride_ = align_up(raw_frame_indirect, 16u);
+    const std::size_t indirect_bytes = indirect_frame_stride_ * kRingFrames;
 
     gl::CreateBuffers(1, &ssbo_);
     gl::NamedBufferStorage(ssbo_, static_cast<GLsizeiptr>(ssbo_bytes), nullptr, GL_DYNAMIC_STORAGE_BIT);
 
     gl::CreateBuffers(1, &indirect_buf_);
     gl::NamedBufferStorage(indirect_buf_, static_cast<GLsizeiptr>(indirect_bytes), nullptr, GL_DYNAMIC_STORAGE_BIT);
+
+    ring_frame_ = 0u;
+    ssbo_cursor_ = 0u;
+    ssbo_frame_end_ = ssbo_frame_stride_;
+    indirect_cursor_ = 0u;
+    indirect_frame_end_ = indirect_frame_stride_;
+    active_ssbo_offset_ = 0u;
+    active_ssbo_size_ = 0u;
+    active_indirect_offset_ = 0u;
 
     vram_bytes_ = ssbo_bytes + indirect_bytes;
     return true;
@@ -65,6 +103,30 @@ void InstancedPass::shutdown() noexcept {
         program_ = 0;
     }
     vram_bytes_ = 0;
+    ssbo_frame_stride_ = 0;
+    indirect_frame_stride_ = 0;
+    ring_frame_ = 0;
+    ssbo_cursor_ = 0;
+    ssbo_frame_end_ = 0;
+    indirect_cursor_ = 0;
+    indirect_frame_end_ = 0;
+    active_ssbo_offset_ = 0;
+    active_ssbo_size_ = 0;
+    active_indirect_offset_ = 0;
+}
+
+void InstancedPass::begin_frame() noexcept {
+    if (!is_valid()) {
+        return;
+    }
+    ring_frame_ = (ring_frame_ + 1u) % kRingFrames;
+    ssbo_cursor_ = ring_frame_ * ssbo_frame_stride_;
+    ssbo_frame_end_ = ssbo_cursor_ + ssbo_frame_stride_;
+    indirect_cursor_ = ring_frame_ * indirect_frame_stride_;
+    indirect_frame_end_ = indirect_cursor_ + indirect_frame_stride_;
+    active_ssbo_offset_ = ssbo_cursor_;
+    active_ssbo_size_ = 0u;
+    active_indirect_offset_ = indirect_cursor_;
 }
 
 std::size_t InstancedPass::upload_batch(
@@ -100,32 +162,56 @@ std::size_t InstancedPass::upload_batch(
         return 0;
     }
 
+    const std::size_t upload_bytes = upload_count * sizeof(IrigeInstanceData);
+    const std::size_t cmd_bytes = active_cmds * sizeof(DrawElementsIndirectCommand);
+
+    std::size_t next_ssbo = align_up(ssbo_cursor_, ssbo_offset_align_);
+    std::size_t next_indirect = align_up(indirect_cursor_, 16u);
+    if (next_ssbo + upload_bytes > ssbo_frame_end_ ||
+        next_indirect + cmd_bytes > indirect_frame_end_) {
+        begin_frame();
+        next_ssbo = align_up(ssbo_cursor_, ssbo_offset_align_);
+        next_indirect = align_up(indirect_cursor_, 16u);
+    }
+
     gl::NamedBufferSubData(
         ssbo_,
-        0,
-        static_cast<GLsizeiptr>(upload_count * sizeof(IrigeInstanceData)),
+        static_cast<GLintptr>(next_ssbo),
+        static_cast<GLsizeiptr>(upload_bytes),
         visible_instances.data());
     gl::NamedBufferSubData(
         indirect_buf_,
-        0,
-        static_cast<GLsizeiptr>(active_cmds * sizeof(DrawElementsIndirectCommand)),
+        static_cast<GLintptr>(next_indirect),
+        static_cast<GLsizeiptr>(cmd_bytes),
         cmd_scratch.data());
+
+    active_ssbo_offset_ = next_ssbo;
+    active_ssbo_size_ = upload_bytes;
+    active_indirect_offset_ = next_indirect;
+
+    ssbo_cursor_ = next_ssbo + upload_bytes;
+    indirect_cursor_ = next_indirect + cmd_bytes;
 
     return active_cmds;
 }
 
 void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept {
-    if (active_cmds == 0 || !meshes.is_valid() || ssbo_ == 0 || indirect_buf_ == 0) {
+    if (active_cmds == 0 || !meshes.is_valid() || ssbo_ == 0 || indirect_buf_ == 0 || active_ssbo_size_ == 0u) {
         return;
     }
-    gl::BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo_);
+    gl::BindBufferRange(
+        GL_SHADER_STORAGE_BUFFER,
+        0,
+        ssbo_,
+        static_cast<GLintptr>(active_ssbo_offset_),
+        static_cast<GLsizeiptr>(active_ssbo_size_));
     gl::BindVertexArray(meshes.vao());
     gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_);
 
     gl::MultiDrawElementsIndirect(
         GL_TRIANGLES,
         GL_UNSIGNED_INT,
-        nullptr,
+        reinterpret_cast<const void*>(static_cast<std::uintptr_t>(active_indirect_offset_)),
         static_cast<GLsizei>(active_cmds),
         0);
 
