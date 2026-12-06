@@ -1,6 +1,7 @@
 #include "assets/gltf_importer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -34,8 +35,9 @@ GLenum gl_wrap_from_gltf(cgltf_int wrap) noexcept {
     }
 }
 
+template <typename VertexT>
 void compute_fallback_normals(
-    std::vector<PbrMeshVertex>& verts,
+    std::vector<VertexT>& verts,
     const std::vector<std::uint32_t>& indices) noexcept {
     for (auto& v : verts) {
         v.normal = glm::vec3{0.0f};
@@ -60,8 +62,9 @@ void compute_fallback_normals(
     }
 }
 
+template <typename VertexT>
 void compute_fallback_tangents(
-    std::vector<PbrMeshVertex>& verts,
+    std::vector<VertexT>& verts,
     const std::vector<std::uint32_t>& indices) {
     std::vector<glm::vec3> tan1(verts.size(), glm::vec3{0.0f});
     std::vector<glm::vec3> tan2(verts.size(), glm::vec3{0.0f});
@@ -206,11 +209,17 @@ int load_or_reuse_texture(
     return new_idx;
 }
 
-bool upload_primitive_gpu(
-    const std::vector<PbrMeshVertex>& vertices,
+bool create_base_mesh_buffers(
+    const void* vdata,
+    std::size_t vbytes,
+    std::size_t vstride,
+    std::size_t pos_off,
+    std::size_t norm_off,
+    std::size_t uv_off,
+    std::size_t tan_off,
     const std::vector<std::uint32_t>& indices,
     GpuPrimitive& out_prim) noexcept {
-    if (vertices.empty() || indices.empty() ||
+    if (!vdata || vbytes == 0 || indices.empty() ||
         !rhi::gl::CreateVertexArrays || !rhi::gl::CreateBuffers || !rhi::gl::NamedBufferStorage ||
         !rhi::gl::VertexArrayVertexBuffer || !rhi::gl::VertexArrayElementBuffer ||
         !rhi::gl::EnableVertexArrayAttrib || !rhi::gl::VertexArrayAttribFormat ||
@@ -222,37 +231,328 @@ bool upload_primitive_gpu(
     rhi::gl::CreateBuffers(1, &out_prim.vbo);
     rhi::gl::CreateBuffers(1, &out_prim.ebo);
 
-    const auto vbytes = static_cast<GLsizeiptr>(vertices.size() * sizeof(PbrMeshVertex));
     const auto ibytes = static_cast<GLsizeiptr>(indices.size() * sizeof(std::uint32_t));
-    rhi::gl::NamedBufferStorage(out_prim.vbo, vbytes, vertices.data(), 0);
+    rhi::gl::NamedBufferStorage(out_prim.vbo, static_cast<GLsizeiptr>(vbytes), vdata, 0);
     rhi::gl::NamedBufferStorage(out_prim.ebo, ibytes, indices.data(), 0);
 
-    rhi::gl::VertexArrayVertexBuffer(out_prim.vao, 0, out_prim.vbo, 0, static_cast<GLsizei>(sizeof(PbrMeshVertex)));
+    rhi::gl::VertexArrayVertexBuffer(out_prim.vao, 0, out_prim.vbo, 0, static_cast<GLsizei>(vstride));
     rhi::gl::VertexArrayElementBuffer(out_prim.vao, out_prim.ebo);
 
     rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 0);
-    rhi::gl::VertexArrayAttribFormat(
-        out_prim.vao, 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PbrMeshVertex, position)));
+    rhi::gl::VertexArrayAttribFormat(out_prim.vao, 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(pos_off));
     rhi::gl::VertexArrayAttribBinding(out_prim.vao, 0, 0);
 
     rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 1);
-    rhi::gl::VertexArrayAttribFormat(
-        out_prim.vao, 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PbrMeshVertex, normal)));
+    rhi::gl::VertexArrayAttribFormat(out_prim.vao, 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(norm_off));
     rhi::gl::VertexArrayAttribBinding(out_prim.vao, 1, 0);
 
     rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 2);
-    rhi::gl::VertexArrayAttribFormat(
-        out_prim.vao, 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PbrMeshVertex, uv)));
+    rhi::gl::VertexArrayAttribFormat(out_prim.vao, 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(uv_off));
     rhi::gl::VertexArrayAttribBinding(out_prim.vao, 2, 0);
 
     rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 3);
-    rhi::gl::VertexArrayAttribFormat(
-        out_prim.vao, 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PbrMeshVertex, tangent)));
+    rhi::gl::VertexArrayAttribFormat(out_prim.vao, 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(tan_off));
     rhi::gl::VertexArrayAttribBinding(out_prim.vao, 3, 0);
 
     out_prim.index_count = static_cast<std::uint32_t>(indices.size());
-    out_prim.vram_bytes = static_cast<std::size_t>(vbytes) + static_cast<std::size_t>(ibytes);
+    out_prim.vram_bytes = vbytes + static_cast<std::size_t>(ibytes);
     return true;
+}
+
+bool upload_static_primitive_gpu(
+    const std::vector<PbrMeshVertex>& vertices,
+    const std::vector<std::uint32_t>& indices,
+    GpuPrimitive& out_prim) noexcept {
+    if (!create_base_mesh_buffers(
+            vertices.data(),
+            vertices.size() * sizeof(PbrMeshVertex),
+            sizeof(PbrMeshVertex),
+            offsetof(PbrMeshVertex, position),
+            offsetof(PbrMeshVertex, normal),
+            offsetof(PbrMeshVertex, uv),
+            offsetof(PbrMeshVertex, tangent),
+            indices,
+            out_prim)) {
+        return false;
+    }
+    out_prim.skinned = false;
+    return true;
+}
+
+bool upload_skinned_primitive_gpu(
+    const std::vector<SkinnedPbrVertex>& vertices,
+    const std::vector<std::uint32_t>& indices,
+    GpuPrimitive& out_prim) noexcept {
+    if (!rhi::gl::VertexArrayAttribIFormat) {
+        return false;
+    }
+    if (!create_base_mesh_buffers(
+            vertices.data(),
+            vertices.size() * sizeof(SkinnedPbrVertex),
+            sizeof(SkinnedPbrVertex),
+            offsetof(SkinnedPbrVertex, position),
+            offsetof(SkinnedPbrVertex, normal),
+            offsetof(SkinnedPbrVertex, uv),
+            offsetof(SkinnedPbrVertex, tangent),
+            indices,
+            out_prim)) {
+        return false;
+    }
+
+    rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 4);
+    rhi::gl::VertexArrayAttribIFormat(
+        out_prim.vao, 4, 4, GL_UNSIGNED_INT, static_cast<GLuint>(offsetof(SkinnedPbrVertex, joints)));
+    rhi::gl::VertexArrayAttribBinding(out_prim.vao, 4, 0);
+
+    rhi::gl::EnableVertexArrayAttrib(out_prim.vao, 5);
+    rhi::gl::VertexArrayAttribFormat(
+        out_prim.vao, 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(SkinnedPbrVertex, weights)));
+    rhi::gl::VertexArrayAttribBinding(out_prim.vao, 5, 0);
+
+    out_prim.skinned = true;
+    return true;
+}
+
+void extract_node_bind_trs(
+    const cgltf_node& node,
+    glm::vec3& out_t,
+    glm::quat& out_r,
+    glm::vec3& out_s) noexcept {
+    if (node.has_matrix) {
+        const glm::mat4 m = glm::make_mat4(node.matrix);
+        out_t = glm::vec3(m[3]);
+        glm::vec3 c0{m[0]};
+        glm::vec3 c1{m[1]};
+        glm::vec3 c2{m[2]};
+        const float sx = std::max(glm::length(c0), 1e-5f);
+        const float sy = std::max(glm::length(c1), 1e-5f);
+        const float sz = std::max(glm::length(c2), 1e-5f);
+        out_s = glm::vec3{sx, sy, sz};
+        glm::mat3 rot_m{c0 / sx, c1 / sy, c2 / sz};
+        out_r = glm::normalize(glm::quat_cast(rot_m));
+        return;
+    }
+
+    out_t = node.has_translation
+        ? glm::vec3{node.translation[0], node.translation[1], node.translation[2]}
+        : glm::vec3{0.0f};
+    out_r = node.has_rotation
+        ? glm::normalize(glm::quat{node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2]})
+        : glm::quat{1.0f, 0.0f, 0.0f, 0.0f};
+    out_s = node.has_scale
+        ? glm::vec3{node.scale[0], node.scale[1], node.scale[2]}
+        : glm::vec3{1.0f};
+}
+
+struct ExtractedSkinMap {
+    std::array<int, kMaxBones> raw_to_topo{};
+    std::vector<const cgltf_node*> topo_nodes{};
+};
+
+void extract_skeleton_and_animations(
+    const cgltf_data& data,
+    Skeleton& out_skeleton,
+    ExtractedSkinMap& out_map) {
+    out_skeleton.clear();
+    out_map.raw_to_topo.fill(0);
+    out_map.topo_nodes.clear();
+
+    if (data.skins_count == 0) {
+        return;
+    }
+
+    const cgltf_skin* primary_skin = &data.skins[0];
+    for (cgltf_size ni = 0; ni < data.nodes_count; ++ni) {
+        if (data.nodes[ni].mesh && data.nodes[ni].skin) {
+            primary_skin = data.nodes[ni].skin;
+            break;
+        }
+    }
+
+    if (!primary_skin || primary_skin->joints_count == 0) {
+        return;
+    }
+
+    const std::size_t raw_count = std::min<std::size_t>(
+        static_cast<std::size_t>(primary_skin->joints_count), kMaxBones);
+
+    auto find_raw_index = [&](const cgltf_node* target) -> int {
+        for (std::size_t ri = 0; ri < raw_count; ++ri) {
+            if (primary_skin->joints[ri] == target) {
+                return static_cast<int>(ri);
+            }
+        }
+        return -1;
+    };
+
+    std::array<int, kMaxBones> raw_parent{};
+    raw_parent.fill(-1);
+    for (std::size_t ri = 0; ri < raw_count; ++ri) {
+        const cgltf_node* curr = primary_skin->joints[ri] ? primary_skin->joints[ri]->parent : nullptr;
+        while (curr) {
+            const int p = find_raw_index(curr);
+            if (p >= 0 && static_cast<std::size_t>(p) != ri) {
+                raw_parent[ri] = p;
+                break;
+            }
+            curr = curr->parent;
+        }
+    }
+
+    // Topological DFS ensuring every parent joint precedes all descendants
+    std::array<bool, kMaxBones> visited{};
+    std::vector<std::size_t> topo_to_raw;
+    topo_to_raw.reserve(raw_count);
+
+    auto visit = [&](auto&& self, std::size_t ri) -> void {
+        if (visited[ri]) {
+            return;
+        }
+        visited[ri] = true;
+        if (raw_parent[ri] >= 0) {
+            self(self, static_cast<std::size_t>(raw_parent[ri]));
+        }
+        out_map.raw_to_topo[ri] = static_cast<int>(topo_to_raw.size());
+        topo_to_raw.push_back(ri);
+    };
+
+    for (std::size_t ri = 0; ri < raw_count; ++ri) {
+        visit(visit, ri);
+    }
+
+    out_skeleton.joints.resize(topo_to_raw.size());
+    out_map.topo_nodes.resize(topo_to_raw.size(), nullptr);
+
+    for (std::size_t ti = 0; ti < topo_to_raw.size(); ++ti) {
+        const std::size_t ri = topo_to_raw[ti];
+        const cgltf_node* jnode = primary_skin->joints[ri];
+        out_map.topo_nodes[ti] = jnode;
+
+        BoneJoint& joint = out_skeleton.joints[ti];
+        if (jnode && jnode->name) {
+            Skeleton::copy_label(joint.name, jnode->name);
+        } else {
+            char fallback[32];
+            std::snprintf(fallback, sizeof(fallback), "Joint_%zu", ti);
+            Skeleton::copy_label(joint.name, fallback);
+        }
+
+        joint.parent_index = (raw_parent[ri] >= 0)
+            ? out_map.raw_to_topo[static_cast<std::size_t>(raw_parent[ri])]
+            : -1;
+
+        if (jnode) {
+            extract_node_bind_trs(*jnode, joint.bind_translation, joint.bind_rotation, joint.bind_scale);
+        }
+
+        if (primary_skin->inverse_bind_matrices && ri < primary_skin->inverse_bind_matrices->count) {
+            float raw_ibm[16]{};
+            cgltf_accessor_read_float(primary_skin->inverse_bind_matrices, ri, raw_ibm, 16);
+            joint.inverse_bind_matrix = glm::make_mat4(raw_ibm);
+        } else {
+            joint.inverse_bind_matrix = glm::mat4{1.0f};
+        }
+    }
+
+    auto find_topo_node = [&](const cgltf_node* node_ptr) -> int {
+        for (std::size_t ti = 0; ti < out_map.topo_nodes.size(); ++ti) {
+            if (out_map.topo_nodes[ti] == node_ptr) {
+                return static_cast<int>(ti);
+            }
+        }
+        return -1;
+    };
+
+    out_skeleton.clips.reserve(static_cast<std::size_t>(data.animations_count));
+    for (cgltf_size ai = 0; ai < data.animations_count; ++ai) {
+        const cgltf_animation& anim = data.animations[ai];
+        AnimationClip clip{};
+        if (anim.name && anim.name[0] != '\0') {
+            Skeleton::copy_label(clip.name, anim.name);
+        } else {
+            char fallback[32];
+            std::snprintf(fallback, sizeof(fallback), "Clip_%zu", static_cast<std::size_t>(ai));
+            Skeleton::copy_label(clip.name, fallback);
+        }
+        clip.channels.resize(out_skeleton.joints.size());
+
+        for (cgltf_size ci = 0; ci < anim.channels_count; ++ci) {
+            const cgltf_animation_channel& ch = anim.channels[ci];
+            if (!ch.target_node || !ch.sampler || !ch.sampler->input || !ch.sampler->output) {
+                continue;
+            }
+            const int joint_idx = find_topo_node(ch.target_node);
+            if (joint_idx < 0 || static_cast<std::size_t>(joint_idx) >= clip.channels.size()) {
+                continue;
+            }
+
+            const cgltf_animation_sampler& samp = *ch.sampler;
+            const std::size_t key_count = static_cast<std::size_t>(samp.input->count);
+            if (key_count == 0) {
+                continue;
+            }
+
+            const InterpolationMode mode = (samp.interpolation == cgltf_interpolation_type_step)
+                ? InterpolationMode::Step
+                : InterpolationMode::Linear;
+            const std::size_t value_stride =
+                (samp.interpolation == cgltf_interpolation_type_cubic_spline) ? 3u : 1u;
+            const std::size_t value_offset = (value_stride == 3u) ? 1u : 0u;
+
+            JointChannel& jch = clip.channels[static_cast<std::size_t>(joint_idx)];
+            if (ch.target_path == cgltf_animation_path_type_translation) {
+                jch.translation_interp = mode;
+                jch.translation_keys.resize(key_count);
+                for (std::size_t k = 0; k < key_count; ++k) {
+                    float t = 0.0f;
+                    float v[3]{};
+                    cgltf_accessor_read_float(samp.input, k, &t, 1);
+                    const cgltf_size out_idx = static_cast<cgltf_size>(k * value_stride + value_offset);
+                    if (out_idx < samp.output->count) {
+                        cgltf_accessor_read_float(samp.output, out_idx, v, 3);
+                    }
+                    jch.translation_keys[k] = Vec3Key{t, glm::vec3{v[0], v[1], v[2]}};
+                    clip.duration = std::max(clip.duration, t);
+                }
+                std::stable_sort(jch.translation_keys.begin(), jch.translation_keys.end(),
+                                 [](const Vec3Key& a, const Vec3Key& b) { return a.time < b.time; });
+            } else if (ch.target_path == cgltf_animation_path_type_rotation) {
+                jch.rotation_interp = mode;
+                jch.rotation_keys.resize(key_count);
+                for (std::size_t k = 0; k < key_count; ++k) {
+                    float t = 0.0f;
+                    float q[4]{0.0f, 0.0f, 0.0f, 1.0f};
+                    cgltf_accessor_read_float(samp.input, k, &t, 1);
+                    const cgltf_size out_idx = static_cast<cgltf_size>(k * value_stride + value_offset);
+                    if (out_idx < samp.output->count) {
+                        cgltf_accessor_read_float(samp.output, out_idx, q, 4);
+                    }
+                    jch.rotation_keys[k] = QuatKey{t, glm::normalize(glm::quat{q[3], q[0], q[1], q[2]})};
+                    clip.duration = std::max(clip.duration, t);
+                }
+                std::stable_sort(jch.rotation_keys.begin(), jch.rotation_keys.end(),
+                                 [](const QuatKey& a, const QuatKey& b) { return a.time < b.time; });
+            } else if (ch.target_path == cgltf_animation_path_type_scale) {
+                jch.scale_interp = mode;
+                jch.scale_keys.resize(key_count);
+                for (std::size_t k = 0; k < key_count; ++k) {
+                    float t = 0.0f;
+                    float v[3]{1.0f, 1.0f, 1.0f};
+                    cgltf_accessor_read_float(samp.input, k, &t, 1);
+                    const cgltf_size out_idx = static_cast<cgltf_size>(k * value_stride + value_offset);
+                    if (out_idx < samp.output->count) {
+                        cgltf_accessor_read_float(samp.output, out_idx, v, 3);
+                    }
+                    jch.scale_keys[k] = Vec3Key{t, glm::vec3{v[0], v[1], v[2]}};
+                    clip.duration = std::max(clip.duration, t);
+                }
+                std::stable_sort(jch.scale_keys.begin(), jch.scale_keys.end(),
+                                 [](const Vec3Key& a, const Vec3Key& b) { return a.time < b.time; });
+            }
+        }
+
+        out_skeleton.clips.push_back(std::move(clip));
+    }
 }
 
 }  // namespace
@@ -272,12 +572,14 @@ GpuPrimitive::GpuPrimitive(GpuPrimitive&& other) noexcept
       roughness_factor(other.roughness_factor),
       albedo_tex(other.albedo_tex),
       normal_tex(other.normal_tex),
-      metallic_roughness_tex(other.metallic_roughness_tex) {
+      metallic_roughness_tex(other.metallic_roughness_tex),
+      skinned(other.skinned) {
     other.vao = 0;
     other.vbo = 0;
     other.ebo = 0;
     other.index_count = 0;
     other.vram_bytes = 0;
+    other.skinned = false;
 }
 
 GpuPrimitive& GpuPrimitive::operator=(GpuPrimitive&& other) noexcept {
@@ -294,12 +596,14 @@ GpuPrimitive& GpuPrimitive::operator=(GpuPrimitive&& other) noexcept {
         albedo_tex = other.albedo_tex;
         normal_tex = other.normal_tex;
         metallic_roughness_tex = other.metallic_roughness_tex;
+        skinned = other.skinned;
 
         other.vao = 0;
         other.vbo = 0;
         other.ebo = 0;
         other.index_count = 0;
         other.vram_bytes = 0;
+        other.skinned = false;
     }
     return *this;
 }
@@ -319,15 +623,48 @@ void GpuPrimitive::destroy() noexcept {
     }
     index_count = 0;
     vram_bytes = 0;
+    skinned = false;
 }
 
 void GpuMeshModel::destroy() noexcept {
     primitives.clear();
     textures.clear();
+    skeleton.clear();
+    has_skin = false;
     aabb_min = glm::vec3{0.0f};
     aabb_max = glm::vec3{0.0f};
     total_triangles = 0;
     total_vram_bytes = 0;
+}
+
+bool GltfImporter::load_skeleton_only(
+    const std::filesystem::path& path,
+    Skeleton& out_skeleton,
+    std::string& out_error) {
+    out_skeleton.clear();
+    out_error.clear();
+
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || !std::filesystem::is_regular_file(path, ec)) {
+        out_error = "Model file does not exist";
+        return false;
+    }
+
+    const std::string path_str = path.string();
+    cgltf_options options{};
+    CgltfGuard guard{};
+    if (cgltf_parse_file(&options, path_str.c_str(), &guard.data) != cgltf_result_success || !guard.data) {
+        out_error = "Failed to parse glTF/GLB container";
+        return false;
+    }
+    if (cgltf_load_buffers(&options, guard.data, path_str.c_str()) != cgltf_result_success) {
+        out_error = "Failed to load glTF binary buffers";
+        return false;
+    }
+
+    ExtractedSkinMap skin_map{};
+    extract_skeleton_and_animations(*guard.data, out_skeleton, skin_map);
+    return true;
 }
 
 bool GltfImporter::load(
@@ -363,13 +700,18 @@ bool GltfImporter::load(
         return false;
     }
 
+    ExtractedSkinMap skin_map{};
+    extract_skeleton_and_animations(*guard.data, out_model.skeleton, skin_map);
+    const std::size_t bone_count = out_model.skeleton.bone_count();
+
     const std::filesystem::path base_dir = path.parent_path();
     std::vector<CachedTexKey> tex_cache;
     glm::vec3 min_bound{std::numeric_limits<float>::max()};
     glm::vec3 max_bound{std::numeric_limits<float>::lowest()};
 
-    auto import_mesh_with_transform = [&](const cgltf_mesh& mesh, const glm::mat4& node_xform) {
-        const glm::mat3 upper(node_xform);
+    auto import_mesh = [&](const cgltf_mesh& mesh, const glm::mat4& node_xform, bool node_has_skin) {
+        const glm::mat4 effective_xform = (node_has_skin && bone_count > 0) ? glm::mat4{1.0f} : node_xform;
+        const glm::mat3 upper(effective_xform);
         const float det = glm::determinant(upper);
         const glm::mat3 normal_xform = (std::abs(det) > 1e-6f)
             ? glm::transpose(glm::inverse(upper))
@@ -385,6 +727,8 @@ bool GltfImporter::load(
             const cgltf_accessor* norm_acc = nullptr;
             const cgltf_accessor* uv_acc = nullptr;
             const cgltf_accessor* tan_acc = nullptr;
+            const cgltf_accessor* joints_acc = nullptr;
+            const cgltf_accessor* weights_acc = nullptr;
 
             for (cgltf_size ai = 0; ai < prim.attributes_count; ++ai) {
                 const cgltf_attribute& attr = prim.attributes[ai];
@@ -396,6 +740,10 @@ bool GltfImporter::load(
                     uv_acc = attr.data;
                 } else if (attr.type == cgltf_attribute_type_tangent) {
                     tan_acc = attr.data;
+                } else if (attr.type == cgltf_attribute_type_joints && attr.index == 0) {
+                    joints_acc = attr.data;
+                } else if (attr.type == cgltf_attribute_type_weights && attr.index == 0) {
+                    weights_acc = attr.data;
                 }
             }
 
@@ -404,41 +752,6 @@ bool GltfImporter::load(
             }
 
             const std::size_t vcount = static_cast<std::size_t>(pos_acc->count);
-            std::vector<PbrMeshVertex> vertices(vcount);
-            for (std::size_t vi = 0; vi < vcount; ++vi) {
-                float p[3]{};
-                cgltf_accessor_read_float(pos_acc, vi, p, 3);
-                const glm::vec4 wp = node_xform * glm::vec4{p[0], p[1], p[2], 1.0f};
-                vertices[vi].position = glm::vec3{wp.x, wp.y, wp.z};
-                min_bound = glm::min(min_bound, vertices[vi].position);
-                max_bound = glm::max(max_bound, vertices[vi].position);
-
-                if (norm_acc && vi < norm_acc->count) {
-                    float n[3]{0.0f, 1.0f, 0.0f};
-                    cgltf_accessor_read_float(norm_acc, vi, n, 3);
-                    const glm::vec3 wn = normal_xform * glm::vec3{n[0], n[1], n[2]};
-                    const float nlen = glm::length(wn);
-                    vertices[vi].normal = (nlen > 1e-6f) ? (wn / nlen) : glm::vec3{0.0f, 1.0f, 0.0f};
-                }
-
-                if (uv_acc && vi < uv_acc->count) {
-                    float uv[2]{};
-                    cgltf_accessor_read_float(uv_acc, vi, uv, 2);
-                    vertices[vi].uv = glm::vec2{uv[0], uv[1]};
-                }
-
-                if (tan_acc && vi < tan_acc->count) {
-                    float t[4]{1.0f, 0.0f, 0.0f, 1.0f};
-                    cgltf_accessor_read_float(tan_acc, vi, t, 4);
-                    const glm::vec3 wt = upper * glm::vec3{t[0], t[1], t[2]};
-                    const float tlen = glm::length(wt);
-                    vertices[vi].tangent = glm::vec4{
-                        (tlen > 1e-6f) ? (wt / tlen) : glm::vec3{1.0f, 0.0f, 0.0f},
-                        (t[3] < 0.0f) ? -1.0f : 1.0f,
-                    };
-                }
-            }
-
             std::vector<std::uint32_t> indices;
             if (prim.indices && prim.indices->count > 0) {
                 indices.resize(static_cast<std::size_t>(prim.indices->count));
@@ -451,20 +764,107 @@ bool GltfImporter::load(
                     indices[ii] = static_cast<std::uint32_t>(ii);
                 }
             }
-
             if (indices.size() < 3) {
                 continue;
             }
 
-            if (!norm_acc) {
-                compute_fallback_normals(vertices, indices);
-            }
-            if (!tan_acc) {
-                compute_fallback_tangents(vertices, indices);
-            }
+            const bool prim_skinned =
+                (bone_count > 0) && (joints_acc != nullptr) && (weights_acc != nullptr);
+
+            auto fill_base_vertex = [&](auto& v, std::size_t vi) {
+                float p[3]{};
+                cgltf_accessor_read_float(pos_acc, vi, p, 3);
+                const glm::vec4 wp = effective_xform * glm::vec4{p[0], p[1], p[2], 1.0f};
+                v.position = glm::vec3{wp.x, wp.y, wp.z};
+                min_bound = glm::min(min_bound, v.position);
+                max_bound = glm::max(max_bound, v.position);
+
+                if (norm_acc && vi < norm_acc->count) {
+                    float n[3]{0.0f, 1.0f, 0.0f};
+                    cgltf_accessor_read_float(norm_acc, vi, n, 3);
+                    const glm::vec3 wn = normal_xform * glm::vec3{n[0], n[1], n[2]};
+                    const float nlen = glm::length(wn);
+                    v.normal = (nlen > 1e-6f) ? (wn / nlen) : glm::vec3{0.0f, 1.0f, 0.0f};
+                }
+                if (uv_acc && vi < uv_acc->count) {
+                    float uv[2]{};
+                    cgltf_accessor_read_float(uv_acc, vi, uv, 2);
+                    v.uv = glm::vec2{uv[0], uv[1]};
+                }
+                if (tan_acc && vi < tan_acc->count) {
+                    float t[4]{1.0f, 0.0f, 0.0f, 1.0f};
+                    cgltf_accessor_read_float(tan_acc, vi, t, 4);
+                    const glm::vec3 wt = upper * glm::vec3{t[0], t[1], t[2]};
+                    const float tlen = glm::length(wt);
+                    v.tangent = glm::vec4{
+                        (tlen > 1e-6f) ? (wt / tlen) : glm::vec3{1.0f, 0.0f, 0.0f},
+                        (t[3] < 0.0f) ? -1.0f : 1.0f,
+                    };
+                }
+            };
 
             GpuPrimitive gpu_prim;
-            if (!upload_primitive_gpu(vertices, indices, gpu_prim)) {
+            bool uploaded = false;
+            if (prim_skinned) {
+                std::vector<SkinnedPbrVertex> vertices(vcount);
+                for (std::size_t vi = 0; vi < vcount; ++vi) {
+                    SkinnedPbrVertex& v = vertices[vi];
+                    fill_base_vertex(v, vi);
+
+                    cgltf_uint raw_j[4]{};
+                    float w[4]{1.0f, 0.0f, 0.0f, 0.0f};
+                    if (vi < joints_acc->count) {
+                        cgltf_accessor_read_uint(joints_acc, vi, raw_j, 4);
+                    }
+                    if (vi < weights_acc->count) {
+                        cgltf_accessor_read_float(weights_acc, vi, w, 4);
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        w[k] = std::max(0.0f, std::isfinite(w[k]) ? w[k] : 0.0f);
+                    }
+                    const float wsum = w[0] + w[1] + w[2] + w[3];
+                    if (wsum > 1e-6f) {
+                        const float inv = 1.0f / wsum;
+                        for (int k = 0; k < 4; ++k) {
+                            w[k] *= inv;
+                        }
+                    } else {
+                        w[0] = 1.0f;
+                        w[1] = w[2] = w[3] = 0.0f;
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        const std::size_t rj = (raw_j[k] < bone_count) ? static_cast<std::size_t>(raw_j[k]) : 0u;
+                        v.joints[k] = (w[k] > 0.0f)
+                            ? static_cast<std::uint32_t>(skin_map.raw_to_topo[rj])
+                            : 0u;
+                        v.weights[k] = w[k];
+                    }
+                }
+                if (!norm_acc) {
+                    compute_fallback_normals(vertices, indices);
+                }
+                if (!tan_acc) {
+                    compute_fallback_tangents(vertices, indices);
+                }
+                uploaded = upload_skinned_primitive_gpu(vertices, indices, gpu_prim);
+                if (uploaded) {
+                    out_model.has_skin = true;
+                }
+            } else {
+                std::vector<PbrMeshVertex> vertices(vcount);
+                for (std::size_t vi = 0; vi < vcount; ++vi) {
+                    fill_base_vertex(vertices[vi], vi);
+                }
+                if (!norm_acc) {
+                    compute_fallback_normals(vertices, indices);
+                }
+                if (!tan_acc) {
+                    compute_fallback_tangents(vertices, indices);
+                }
+                uploaded = upload_static_primitive_gpu(vertices, indices, gpu_prim);
+            }
+
+            if (!uploaded) {
                 continue;
             }
 
@@ -504,12 +904,12 @@ bool GltfImporter::load(
         imported_any_node_mesh = true;
         cgltf_float mat_raw[16]{};
         cgltf_node_transform_world(&node, mat_raw);
-        import_mesh_with_transform(*node.mesh, glm::make_mat4(mat_raw));
+        import_mesh(*node.mesh, glm::make_mat4(mat_raw), node.skin != nullptr);
     }
 
     if (!imported_any_node_mesh) {
         for (cgltf_size mi = 0; mi < guard.data->meshes_count; ++mi) {
-            import_mesh_with_transform(guard.data->meshes[mi], glm::mat4{1.0f});
+            import_mesh(guard.data->meshes[mi], glm::mat4{1.0f}, bone_count > 0);
         }
     }
 

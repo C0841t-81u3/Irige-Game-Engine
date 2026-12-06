@@ -7,6 +7,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 
+#include "assets/skeleton.hpp"
 #include "rhi/texture.hpp"
 
 namespace irige::assets {
@@ -20,6 +21,18 @@ struct PbrMeshVertex {
 };
 
 static_assert(sizeof(PbrMeshVertex) == 48, "PbrMeshVertex must stay tightly packed at 48 bytes");
+
+/// Tightly packed 80-byte skinned vertex layout adding 4 bone indices (`uvec4`) and weights (`vec4`).
+struct SkinnedPbrVertex {
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    glm::vec2 uv{0.0f};
+    glm::vec4 tangent{1.0f, 0.0f, 0.0f, 1.0f};
+    glm::uvec4 joints{0u, 0u, 0u, 0u};
+    glm::vec4 weights{1.0f, 0.0f, 0.0f, 0.0f};
+};
+
+static_assert(sizeof(SkinnedPbrVertex) == 80, "SkinnedPbrVertex must stay tightly packed at 80 bytes");
 
 /// Immutable GPU-resident submesh primitive + material bindings.
 struct GpuPrimitive {
@@ -36,6 +49,7 @@ struct GpuPrimitive {
     int albedo_tex{-1};
     int normal_tex{-1};
     int metallic_roughness_tex{-1};
+    bool skinned{false};
 
     GpuPrimitive() = default;
     ~GpuPrimitive();
@@ -53,6 +67,8 @@ struct GpuPrimitive {
 struct GpuMeshModel {
     std::vector<GpuPrimitive> primitives;
     std::vector<rhi::Texture2D> textures;
+    Skeleton skeleton;
+    bool has_skin{false};
 
     glm::vec3 aabb_min{0.0f};
     glm::vec3 aabb_max{0.0f};
@@ -60,6 +76,7 @@ struct GpuMeshModel {
     std::size_t total_vram_bytes{0};
 
     [[nodiscard]] bool is_valid() const noexcept { return !primitives.empty(); }
+    [[nodiscard]] bool is_skinned() const noexcept { return has_skin && !skeleton.empty(); }
     void destroy() noexcept;
 };
 
@@ -67,10 +84,16 @@ struct GpuMeshModel {
 class GltfImporter {
 public:
     /// Parses `.glb` or `.gltf` at `path`, generates fallback normals/tangents if absent,
-    /// uploads immutable GPU meshes and mipmapped PBR textures into `out_model`.
+    /// extracts optional skin + animations, and uploads meshes/textures into `out_model`.
     static bool load(
         const std::filesystem::path& path,
         GpuMeshModel& out_model,
+        std::string& out_error);
+
+    /// Parses only the skeleton hierarchy and animation clips without requiring an OpenGL context.
+    static bool load_skeleton_only(
+        const std::filesystem::path& path,
+        Skeleton& out_skeleton,
         std::string& out_error);
 };
 
