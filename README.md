@@ -118,6 +118,16 @@ Irige combines three layers where each language plays to its strengths:
 - **Native Script Audio Triggers (`include/irige/script_api.h`, `src/runtime/engine_runtime.cpp`)**:
   - Exposes `play_audio_node`, `stop_audio_node`, and `set_audio_volume` on `IrigeEngineAPI` for Rust and C++20 native scripts.
 
+### Stage 9 glTF 2.0 Skeletal Animation, Crossfade Blending & GPU Skinning
+- **glTF 2.0 Skeleton & Keyframe Importer (`src/assets/skeleton.hpp`, `src/assets/gltf_importer.*`)**:
+  - Extracts `JOINTS_0`, normalized `WEIGHTS_0`, `cgltf_skin` inverse bind matrices, topological parent-before-child joint hierarchies (`kMaxBones = 128`), and `LINEAR`/`STEP` `cgltf_animation` tracks, plus a procedurally authored rigged starter character at `assets/models/sample_character.glb` (`8` bones, `Idle` and `Run` clips).
+- **Zero-Allocation `AnimationPlayer` (`src/animation/animation_player.*`, `src/core/profiler.hpp`)**:
+  - Pre-allocated fixed-capacity `128`-bone TRS and matrix buffers supporting linear position/scale interpolation, shortest-path quaternion SLERP, looping, playback speed, timeline scrubbing, smooth crossfade blending (`crossfade_to`), and `ProfilePass::Animation` telemetry (`0` per-frame heap allocations).
+- **Triple-Buffered GPU Skinning & Animated Shadows (`src/rhi/bone_palette_buffer.hpp`, `shaders/pbr_skinned.vert`, `shaders/shadow_skinned.vert`)**:
+  - Rings `GL_SHADER_STORAGE_BUFFER` (`binding = 1`) bone palettes across `MeshPass` and `ShadowPass` inside `RenderPipeline`, applying 4-bone linear blend skinning for Cook-Torrance PBR shading and live animated 3x3 PCF directional shadows without GPU pipeline stalls.
+- **Character Auto-Blending, Inspector Controls & Script API (`src/runtime/`, `src/editor/panels/`, `include/irige/script_api.h`)**:
+  - Upgraded `CharacterBody3D` to render `sample_character.glb` with automatic `Idle` <-> `Run` crossfade blending based on horizontal speed (with graceful capsule fallback when no model is assigned), `AnimationPlayer (Skeletal)` Inspector controls, `.irige` serialization, `ProjectManager` template copying, and `play_animation(ctx, node_id, clip_index, crossfade_sec)` on `IrigeEngineAPI`.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -186,8 +196,8 @@ Optional flags:
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 9:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
-- **Stage 10:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 10:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and skeletal animation layers/IK.
+- **Stage 11:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
