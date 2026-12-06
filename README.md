@@ -161,9 +161,23 @@ Optional flags:
 - `F1` — Toggle wireframe / shaded rendering
 - `Ctrl + Q` — Quit editor
 
+### Stage 7 CPU/GPU Performance Upgrades, Modular OOP Refactor & Built-In Profiler
+- **L2-Cached Heightmap & Rust Worker Thread Pool (`crates/irige_core`, `include/irige/c_api.h`)**:
+  - Pre-bakes a `256x256` float heightmap cache (`IrigeHeightmap`, ~256 KB) rebuilt only when terrain `world_size`, `max_height`, `seed`, or `octaves` change, exposed via `irige_ecs_sync_heightmap` and `irige_physics_sync_heightmap`.
+  - Replaces per-entity 9-octave noise evaluation in `irige_ecs_step` and terrain grounding / spring-arm raycasts in `physics.rs` with O(1) bilinear height and central-difference normal lookups.
+  - Persistent zero-per-frame-allocation Rust `WorkerPool` (`std::thread` pool capped up to 8 workers) splits 10,000+ entity SoA arrays into cache-line-aligned 64-entity parallel chunks with bit-exact deterministic output.
+- **Triple-Buffered Ring SSBO (`src/rhi/instanced_pass.hpp/.cpp`, `src/rhi/gl_loader.*`)**:
+  - Allocates a 3-frame triple-buffered ring SSBO and matching indirect command buffer honoring `GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT`, advancing per-frame byte cursors across Shadow Swarm, Shadow Player, Color Swarm, and Color Player draws and binding exact ranges via `glBindBufferRange`.
+- **Modular OOP Engine & Editor Architecture (`src/runtime/`, `src/rhi/`, `src/editor/panels/`)**:
+  - **`EngineRuntime`**: UI-free and GL-free runtime owning `Scene`, `Camera`, `IrigeEcsWorld`, `IrigePhysicsWorld`, `NativeScriptHost`, snapshots, and fixed-timestep simulation stepping.
+  - **`RenderPipeline`**: Owns `GLRenderer`, `Framebuffer`, `ShadowPass`, `InstancedPass`, `MeshPass`, `MeshLibrary`, and glTF asset cache, executing Shadow and Offscreen PBR Color passes via `LinearArena` staging.
+  - **Modular Panels (`IEditorPanel`)**: `SceneTreePanel`, `InspectorPanel`, `ViewportPanel`, and `AssetConsolePanel` driven by a lean `EditorApp` coordinator.
+- **Built-In Per-Pass Frame Profiler (`src/core/profiler.hpp`, `AssetConsolePanel`)**:
+  - Zero-allocation `FrameProfiler` tracking smoothed/raw/peak CPU milliseconds for `ECS Step`, `Physics`, `Cull & Pack`, `Shadow Pass`, `Color Pass`, `Editor UI`, and `Total Frame`, visualized live inside the **Profiler** tab (`0` C++ / Rust / ImGui heap allocations per steady-state frame).
+
 ## Roadmap
-- **Stage 7:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
-- **Stage 8:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 8:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
+- **Stage 9:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
