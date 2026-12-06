@@ -362,12 +362,20 @@ endif()
 # ---------------------------------------------------------------------------
 set(IRIGE_EDITOR_SOURCES
     src/editor/editor_app.cpp
+    src/editor/editor_menu_toolbar.cpp
+    src/editor/editor_scene_actions.cpp
     src/editor/game_exporter.cpp
+    src/editor/panels/asset_browser_tab.cpp
     src/editor/panels/asset_console_panel.cpp
+    src/editor/panels/console_tab.cpp
+    src/editor/panels/inspector_media_sections.cpp
     src/editor/panels/inspector_panel.cpp
+    src/editor/panels/inspector_world_sections.cpp
+    src/editor/panels/profiler_vram_tab.cpp
     src/editor/panels/scene_tree_panel.cpp
     src/editor/panels/viewport_panel.cpp
     src/editor/project_manager.cpp
+    src/editor/project_scaffolder.cpp
     src/editor/scene_file_dialog.cpp
     src/editor/theme.cpp
     src/editor/undo_stack.cpp
