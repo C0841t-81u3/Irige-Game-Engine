@@ -149,6 +149,8 @@ LocalBounds resolve_node_local_bounds(
             const float h = std::max(0.4f, node.character.capsule_height);
             return LocalBounds{glm::vec3{-r, 0.0f, -r}, glm::vec3{r, h, r}, true};
         }
+        case NodeType::AudioSource3D:
+            return LocalBounds{glm::vec3{-0.75f}, glm::vec3{0.75f}, true};
         case NodeType::Empty:
             return LocalBounds{glm::vec3{-0.8f}, glm::vec3{0.8f}, true};
     }

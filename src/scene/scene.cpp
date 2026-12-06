@@ -32,6 +32,7 @@ const char* node_type_label(NodeType type) noexcept {
         case NodeType::EntitySwarm:      return "EntitySwarm";
         case NodeType::MeshInstance:     return "MeshInstance";
         case NodeType::CharacterBody3D:  return "CharacterBody3D";
+        case NodeType::AudioSource3D:    return "AudioSource3D";
     }
     return "Node3D";
 }
@@ -116,6 +117,10 @@ void Scene::set_node_asset(SceneNode& node, std::string_view path) noexcept {
     copy_cstr(node.asset_path, kMaxScriptPathLen, path);
 }
 
+void Scene::set_node_audio(SceneNode& node, std::string_view path) noexcept {
+    copy_cstr(node.audio.audio_path, kMaxScriptPathLen, path);
+}
+
 void Scene::clear_empty(rhi::QualityPreset initial_quality) noexcept {
     count_ = 0;
     next_id_ = 1;
@@ -127,6 +132,7 @@ void Scene::clear_empty(rhi::QualityPreset initial_quality) noexcept {
     swarm_node_id_ = kInvalidNodeId;
     sample_pillar_node_id_ = kInvalidNodeId;
     player_node_id_ = kInvalidNodeId;
+    beacon_audio_node_id_ = kInvalidNodeId;
     sun_ = {};
     terrain_ = {};
     terrain_.quality = initial_quality;
@@ -141,6 +147,7 @@ void Scene::resolve_role_ids() noexcept {
     swarm_node_id_ = kInvalidNodeId;
     sample_pillar_node_id_ = kInvalidNodeId;
     player_node_id_ = kInvalidNodeId;
+    beacon_audio_node_id_ = kInvalidNodeId;
 
     for (std::size_t i = 0; i < count_; ++i) {
         const SceneNode& n = nodes_[i];
@@ -166,6 +173,9 @@ void Scene::resolve_role_ids() noexcept {
         } else if (n.type == NodeType::CharacterBody3D &&
                    (player_node_id_ == kInvalidNodeId || name == "Player")) {
             player_node_id_ = n.id;
+        } else if (n.type == NodeType::AudioSource3D &&
+                   (beacon_audio_node_id_ == kInvalidNodeId || name == "BeaconAudio")) {
+            beacon_audio_node_id_ = n.id;
         }
     }
 }
@@ -202,6 +212,19 @@ void Scene::reset_default(rhi::QualityPreset initial_quality) noexcept {
         player->character_state.position[0] = player->transform.position.x;
         player->character_state.position[1] = player->transform.position.y;
         player->character_state.position[2] = player->transform.position.z;
+    }
+
+    beacon_audio_node_id_ = add_node("BeaconAudio", NodeType::AudioSource3D, root_id_);
+    if (SceneNode* beacon = find_node(beacon_audio_node_id_)) {
+        beacon->transform.position = glm::vec3{0.0f, 14.5f, 24.0f};
+        set_node_audio(*beacon, "assets/audio/beacon_chime.wav");
+        beacon->audio.volume = 0.85f;
+        beacon->audio.pitch = 1.0f;
+        beacon->audio.min_distance = 3.0f;
+        beacon->audio.max_distance = 40.0f;
+        beacon->audio.spatialized = true;
+        beacon->audio.looping = true;
+        beacon->audio.autoplay = true;
     }
 }
 
@@ -289,6 +312,7 @@ bool Scene::remove_node(NodeId id) noexcept {
         nodes_[i] = SceneNode{};
     }
     count_ = write_idx;
+    resolve_role_ids();
     return true;
 }
 
@@ -404,6 +428,7 @@ SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
         snap.entries[i].cast_shadows = nodes_[i].cast_shadows;
         snap.entries[i].character = nodes_[i].character;
         snap.entries[i].character_state = nodes_[i].character_state;
+        snap.entries[i].audio = nodes_[i].audio;
     }
     snap.sun = sun_;
     snap.swarm = swarm_;
@@ -422,6 +447,7 @@ void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
             node->cast_shadows = snap.entries[i].cast_shadows;
             node->character = snap.entries[i].character;
             node->character_state = snap.entries[i].character_state;
+            node->audio = snap.entries[i].audio;
         }
     }
     sun_ = snap.sun;

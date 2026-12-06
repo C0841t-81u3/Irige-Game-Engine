@@ -172,6 +172,10 @@ bool parse_node_type_val(std::string_view val, NodeType& out_type) noexcept {
         out_type = NodeType::CharacterBody3D;
         return true;
     }
+    if (val == "AudioSource3D" || val == "AudioStreamPlayer3D") {
+        out_type = NodeType::AudioSource3D;
+        return true;
+    }
     if (val == "Node3D" || val == "Empty") {
         out_type = NodeType::Empty;
         return true;
@@ -359,6 +363,19 @@ std::string SceneSerializer::serialize_to_string(
             oss << "albedo_tint = " << node->albedo_tint.x << ", " << node->albedo_tint.y << ", "
                 << node->albedo_tint.z << "\n";
             oss << "cast_shadows = " << (node->cast_shadows ? "true" : "false") << "\n";
+        }
+        if (node->type == NodeType::AudioSource3D) {
+            const AudioSourceSettings& au = node->audio;
+            if (au.audio_path[0] != '\0') {
+                oss << "audio_path = \"" << escape_quoted(au.audio_path) << "\"\n";
+            }
+            oss << "volume = " << au.volume << "\n";
+            oss << "pitch = " << au.pitch << "\n";
+            oss << "min_distance = " << au.min_distance << "\n";
+            oss << "max_distance = " << au.max_distance << "\n";
+            oss << "spatialized = " << (au.spatialized ? "true" : "false") << "\n";
+            oss << "looping = " << (au.looping ? "true" : "false") << "\n";
+            oss << "autoplay = " << (au.autoplay ? "true" : "false") << "\n";
         }
     }
 
@@ -603,6 +620,18 @@ bool SceneSerializer::deserialize_from_string(
             else if (key == "pivot_height") ok = parse_float_val(val, node->character.pivot_height);
             else if (key == "shoulder_offset") ok = parse_float_val(val, node->character.shoulder_offset);
             else if (key == "lag_speed") ok = parse_float_val(val, node->character.lag_speed);
+            else if (key == "audio_path") {
+                std::string s;
+                ok = parse_quoted_or_raw(val, s);
+                if (ok) Scene::set_node_audio(*node, s);
+            }
+            else if (key == "volume") ok = parse_float_val(val, node->audio.volume);
+            else if (key == "pitch") ok = parse_float_val(val, node->audio.pitch);
+            else if (key == "min_distance") ok = parse_float_val(val, node->audio.min_distance);
+            else if (key == "max_distance") ok = parse_float_val(val, node->audio.max_distance);
+            else if (key == "spatialized") ok = parse_bool_val(val, node->audio.spatialized);
+            else if (key == "looping") ok = parse_bool_val(val, node->audio.looping);
+            else if (key == "autoplay") ok = parse_bool_val(val, node->audio.autoplay);
             if (ok && node->type == NodeType::CharacterBody3D) {
                 node->character_state.position[0] = node->transform.position.x;
                 node->character_state.position[1] = node->transform.position.y;

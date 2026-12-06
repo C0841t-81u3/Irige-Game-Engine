@@ -28,6 +28,7 @@ enum class NodeType : std::uint8_t {
     EntitySwarm,
     MeshInstance,
     CharacterBody3D,
+    AudioSource3D,
 };
 
 [[nodiscard]] const char* node_type_label(NodeType type) noexcept;
@@ -57,6 +58,17 @@ struct CharacterSettings {
     float lag_speed{12.0f};
 };
 
+struct AudioSourceSettings {
+    char audio_path[kMaxScriptPathLen]{};
+    float volume{1.0f};
+    float pitch{1.0f};
+    float min_distance{2.0f};
+    float max_distance{45.0f};
+    bool spatialized{true};
+    bool looping{false};
+    bool autoplay{false};
+};
+
 struct SceneNode {
     NodeId id{kInvalidNodeId};
     NodeId parent_id{kInvalidNodeId};
@@ -78,6 +90,9 @@ struct SceneNode {
     // CharacterBody3D physics & third-person Spring-Arm camera settings/state
     CharacterSettings character{};
     IrigeCharacterState character_state{};
+
+    // AudioSource3D settings
+    AudioSourceSettings audio{};
 };
 
 struct SunSettings {
@@ -120,6 +135,7 @@ struct SceneSnapshotEntry {
     bool cast_shadows{true};
     CharacterSettings character{};
     IrigeCharacterState character_state{};
+    AudioSourceSettings audio{};
 };
 
 /// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
@@ -159,6 +175,7 @@ public:
     [[nodiscard]] NodeId swarm_node_id() const noexcept { return swarm_node_id_; }
     [[nodiscard]] NodeId sample_pillar_node_id() const noexcept { return sample_pillar_node_id_; }
     [[nodiscard]] NodeId player_node_id() const noexcept { return player_node_id_; }
+    [[nodiscard]] NodeId beacon_audio_node_id() const noexcept { return beacon_audio_node_id_; }
 
     [[nodiscard]] SunSettings& sun() noexcept { return sun_; }
     [[nodiscard]] const SunSettings& sun() const noexcept { return sun_; }
@@ -180,6 +197,7 @@ public:
     static void set_node_name(SceneNode& node, std::string_view name) noexcept;
     static void set_node_script(SceneNode& node, std::string_view path) noexcept;
     static void set_node_asset(SceneNode& node, std::string_view path) noexcept;
+    static void set_node_audio(SceneNode& node, std::string_view path) noexcept;
 
 private:
     std::array<SceneNode, kMaxSceneNodes> nodes_{};
@@ -193,6 +211,7 @@ private:
     NodeId swarm_node_id_{kInvalidNodeId};
     NodeId sample_pillar_node_id_{kInvalidNodeId};
     NodeId player_node_id_{kInvalidNodeId};
+    NodeId beacon_audio_node_id_{kInvalidNodeId};
 
     SunSettings sun_{};
     TerrainSettings terrain_{};
