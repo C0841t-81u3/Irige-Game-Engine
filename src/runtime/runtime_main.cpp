@@ -27,6 +27,7 @@ struct CliOptions {
     int height{720};
     bool fullscreen{false};
     bool null_audio{false};
+    bool quality_specified{false};
     std::uint64_t max_frames{0};
     irige::rhi::QualityPreset quality{irige::rhi::QualityPreset::Medium};
 };
@@ -122,12 +123,16 @@ CliOptions parse_cli(int argc, char** argv) {
             const std::string_view q(argv[++i]);
             if (q == "low") {
                 opts.quality = irige::rhi::QualityPreset::Low;
+                opts.quality_specified = true;
             } else if (q == "medium") {
                 opts.quality = irige::rhi::QualityPreset::Medium;
+                opts.quality_specified = true;
             } else if (q == "high") {
                 opts.quality = irige::rhi::QualityPreset::High;
+                opts.quality_specified = true;
             } else if (q == "ultra") {
                 opts.quality = irige::rhi::QualityPreset::Ultra;
+                opts.quality_specified = true;
             }
         }
     }
@@ -256,6 +261,8 @@ int main(int argc, char** argv) {
     pipe_desc.project_root = project_root;
     pipe_desc.engine_root = engine_root;
     pipe_desc.use_offscreen_fbo = false;
+    pipe_desc.initial_shadow_res = irige::rhi::shadow_resolution_for_preset(opts.quality);
+    pipe_desc.texture_budget = irige::rhi::make_texture_budget_for_preset(opts.quality);
     pipe_desc.log_fn = &runtime_log_cb;
     if (!pipeline->init(pipe_desc)) {
         std::fprintf(stderr, "[Runtime] RenderPipeline initialization failed\n");
@@ -295,6 +302,15 @@ int main(int argc, char** argv) {
     }
     if (!scene_loaded) {
         runtime->setup_starter_scene();
+    }
+    if (opts.quality_specified) {
+        const int shadow_res = irige::rhi::shadow_resolution_for_preset(opts.quality);
+        runtime->scene().sun().shadow_resolution = static_cast<std::uint32_t>(shadow_res);
+        pipeline->resize_shadow_map(shadow_res);
+        pipeline->set_texture_budget(irige::rhi::make_texture_budget_for_preset(opts.quality));
+    }
+    if (opts.max_frames > 0) {
+        pipeline->flush_streaming_uploads(runtime.get());
     }
 
     runtime->enter_play_mode();
@@ -380,6 +396,7 @@ int main(int argc, char** argv) {
         }
 
         runtime->step(timer, ctrl, nullptr);
+        pipeline->pump_streaming_uploads(runtime.get(), 1u);
 
         int fb_w = 1;
         int fb_h = 1;
