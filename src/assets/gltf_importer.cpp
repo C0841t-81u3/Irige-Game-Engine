@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <glm/gtc/type_ptr.hpp>
@@ -121,6 +123,79 @@ void compute_fallback_tangents(
     }
 }
 
+void downscale_rgba8_box(
+    const std::uint8_t* src,
+    int src_w,
+    int src_h,
+    int max_dim,
+    std::vector<std::uint8_t>& out_pixels,
+    int& out_w,
+    int& out_h) {
+    if (max_dim <= 0 || (src_w <= max_dim && src_h <= max_dim)) {
+        out_w = src_w;
+        out_h = src_h;
+        const std::size_t bytes =
+            static_cast<std::size_t>(src_w) * static_cast<std::size_t>(src_h) * 4u;
+        out_pixels.assign(src, src + bytes);
+        return;
+    }
+
+    if (src_w >= src_h) {
+        out_w = max_dim;
+        out_h = std::max(1, static_cast<int>(std::llround(
+            static_cast<double>(src_h) * static_cast<double>(max_dim) / static_cast<double>(src_w))));
+    } else {
+        out_h = max_dim;
+        out_w = std::max(1, static_cast<int>(std::llround(
+            static_cast<double>(src_w) * static_cast<double>(max_dim) / static_cast<double>(src_h))));
+    }
+
+    out_pixels.resize(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h) * 4u);
+    const double scale_x = static_cast<double>(src_w) / static_cast<double>(out_w);
+    const double scale_y = static_cast<double>(src_h) / static_cast<double>(out_h);
+
+    for (int y = 0; y < out_h; ++y) {
+        const int sy0 = std::clamp(
+            static_cast<int>(std::floor(static_cast<double>(y) * scale_y)), 0, src_h - 1);
+        const int sy1 = std::clamp(
+            static_cast<int>(std::ceil(static_cast<double>(y + 1) * scale_y)), sy0 + 1, src_h);
+        for (int x = 0; x < out_w; ++x) {
+            const int sx0 = std::clamp(
+                static_cast<int>(std::floor(static_cast<double>(x) * scale_x)), 0, src_w - 1);
+            const int sx1 = std::clamp(
+                static_cast<int>(std::ceil(static_cast<double>(x + 1) * scale_x)), sx0 + 1, src_w);
+
+            std::uint64_t sum_r = 0u;
+            std::uint64_t sum_g = 0u;
+            std::uint64_t sum_b = 0u;
+            std::uint64_t sum_a = 0u;
+            std::uint64_t count = 0u;
+
+            for (int sy = sy0; sy < sy1; ++sy) {
+                const std::size_t row_off =
+                    static_cast<std::size_t>(sy) * static_cast<std::size_t>(src_w) * 4u;
+                for (int sx = sx0; sx < sx1; ++sx) {
+                    const std::size_t off = row_off + static_cast<std::size_t>(sx) * 4u;
+                    sum_r += src[off + 0u];
+                    sum_g += src[off + 1u];
+                    sum_b += src[off + 2u];
+                    sum_a += src[off + 3u];
+                    ++count;
+                }
+            }
+
+            const std::size_t dst_off =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(out_w) +
+                 static_cast<std::size_t>(x)) * 4u;
+            const std::uint64_t half = count / 2u;
+            out_pixels[dst_off + 0u] = static_cast<std::uint8_t>((sum_r + half) / count);
+            out_pixels[dst_off + 1u] = static_cast<std::uint8_t>((sum_g + half) / count);
+            out_pixels[dst_off + 2u] = static_cast<std::uint8_t>((sum_b + half) / count);
+            out_pixels[dst_off + 3u] = static_cast<std::uint8_t>((sum_a + half) / count);
+        }
+    }
+}
+
 struct CachedTexKey {
     const cgltf_image* image{nullptr};
     bool srgb{false};
@@ -129,12 +204,13 @@ struct CachedTexKey {
     int tex_index{-1};
 };
 
-int load_or_reuse_texture(
+int decode_or_reuse_cpu_texture(
     const cgltf_texture_view& tex_view,
     bool srgb,
     const std::filesystem::path& base_dir,
+    int max_texture_dim,
     std::vector<CachedTexKey>& cache,
-    std::vector<rhi::Texture2D>& out_textures) {
+    std::vector<CpuTextureData>& out_textures) {
     if (!tex_view.texture || !tex_view.texture->image) {
         return -1;
     }
@@ -156,7 +232,6 @@ int load_or_reuse_texture(
     int h = 0;
     int comp = 0;
     stbi_uc* pixels = nullptr;
-    stbi_set_flip_vertically_on_load(0);
 
     if (img->buffer_view && img->buffer_view->buffer && img->buffer_view->buffer->data) {
         const std::uint8_t* ptr = cgltf_buffer_view_data(img->buffer_view);
@@ -196,15 +271,16 @@ int load_or_reuse_texture(
         return -1;
     }
 
-    rhi::Texture2D tex;
-    const bool ok = tex.create_rgba8(w, h, pixels, srgb, true, wrap_s, wrap_t);
+    CpuTextureData tex_data{};
+    tex_data.srgb = srgb;
+    tex_data.wrap_s = wrap_s;
+    tex_data.wrap_t = wrap_t;
+    downscale_rgba8_box(
+        pixels, w, h, max_texture_dim, tex_data.rgba_pixels, tex_data.width, tex_data.height);
     stbi_image_free(pixels);
-    if (!ok) {
-        return -1;
-    }
 
     const int new_idx = static_cast<int>(out_textures.size());
-    out_textures.push_back(std::move(tex));
+    out_textures.push_back(std::move(tex_data));
     cache.push_back(CachedTexKey{img, srgb, wrap_s, wrap_t, new_idx});
     return new_idx;
 }
@@ -557,6 +633,16 @@ void extract_skeleton_and_animations(
 
 }  // namespace
 
+void CpuMeshModel::clear() noexcept {
+    primitives.clear();
+    textures.clear();
+    skeleton.clear();
+    has_skin = false;
+    aabb_min = glm::vec3{0.0f};
+    aabb_max = glm::vec3{0.0f};
+    total_triangles = 0;
+}
+
 GpuPrimitive::~GpuPrimitive() {
     destroy();
 }
@@ -667,11 +753,12 @@ bool GltfImporter::load_skeleton_only(
     return true;
 }
 
-bool GltfImporter::load(
+bool GltfImporter::load_cpu_model(
     const std::filesystem::path& path,
-    GpuMeshModel& out_model,
-    std::string& out_error) {
-    out_model.destroy();
+    CpuMeshModel& out_model,
+    std::string& out_error,
+    int max_texture_dim) {
+    out_model.clear();
     out_error.clear();
 
     std::error_code ec;
@@ -751,20 +838,20 @@ bool GltfImporter::load(
                 continue;
             }
 
+            CpuPrimitive cpu_prim{};
             const std::size_t vcount = static_cast<std::size_t>(pos_acc->count);
-            std::vector<std::uint32_t> indices;
             if (prim.indices && prim.indices->count > 0) {
-                indices.resize(static_cast<std::size_t>(prim.indices->count));
-                for (std::size_t ii = 0; ii < indices.size(); ++ii) {
-                    indices[ii] = static_cast<std::uint32_t>(cgltf_accessor_read_index(prim.indices, ii));
+                cpu_prim.indices.resize(static_cast<std::size_t>(prim.indices->count));
+                for (std::size_t ii = 0; ii < cpu_prim.indices.size(); ++ii) {
+                    cpu_prim.indices[ii] = static_cast<std::uint32_t>(cgltf_accessor_read_index(prim.indices, ii));
                 }
             } else {
-                indices.resize(vcount);
+                cpu_prim.indices.resize(vcount);
                 for (std::size_t ii = 0; ii < vcount; ++ii) {
-                    indices[ii] = static_cast<std::uint32_t>(ii);
+                    cpu_prim.indices[ii] = static_cast<std::uint32_t>(ii);
                 }
             }
-            if (indices.size() < 3) {
+            if (cpu_prim.indices.size() < 3) {
                 continue;
             }
 
@@ -803,12 +890,11 @@ bool GltfImporter::load(
                 }
             };
 
-            GpuPrimitive gpu_prim;
-            bool uploaded = false;
             if (prim_skinned) {
-                std::vector<SkinnedPbrVertex> vertices(vcount);
+                cpu_prim.skinned = true;
+                cpu_prim.skinned_vertices.resize(vcount);
                 for (std::size_t vi = 0; vi < vcount; ++vi) {
-                    SkinnedPbrVertex& v = vertices[vi];
+                    SkinnedPbrVertex& v = cpu_prim.skinned_vertices[vi];
                     fill_base_vertex(v, vi);
 
                     cgltf_uint raw_j[4]{};
@@ -841,57 +927,49 @@ bool GltfImporter::load(
                     }
                 }
                 if (!norm_acc) {
-                    compute_fallback_normals(vertices, indices);
+                    compute_fallback_normals(cpu_prim.skinned_vertices, cpu_prim.indices);
                 }
                 if (!tan_acc) {
-                    compute_fallback_tangents(vertices, indices);
+                    compute_fallback_tangents(cpu_prim.skinned_vertices, cpu_prim.indices);
                 }
-                uploaded = upload_skinned_primitive_gpu(vertices, indices, gpu_prim);
-                if (uploaded) {
-                    out_model.has_skin = true;
-                }
+                out_model.has_skin = true;
             } else {
-                std::vector<PbrMeshVertex> vertices(vcount);
+                cpu_prim.skinned = false;
+                cpu_prim.static_vertices.resize(vcount);
                 for (std::size_t vi = 0; vi < vcount; ++vi) {
-                    fill_base_vertex(vertices[vi], vi);
+                    fill_base_vertex(cpu_prim.static_vertices[vi], vi);
                 }
                 if (!norm_acc) {
-                    compute_fallback_normals(vertices, indices);
+                    compute_fallback_normals(cpu_prim.static_vertices, cpu_prim.indices);
                 }
                 if (!tan_acc) {
-                    compute_fallback_tangents(vertices, indices);
+                    compute_fallback_tangents(cpu_prim.static_vertices, cpu_prim.indices);
                 }
-                uploaded = upload_static_primitive_gpu(vertices, indices, gpu_prim);
-            }
-
-            if (!uploaded) {
-                continue;
             }
 
             if (prim.material) {
                 const cgltf_material& mat = *prim.material;
                 if (mat.has_pbr_metallic_roughness) {
                     const auto& pbr = mat.pbr_metallic_roughness;
-                    gpu_prim.base_color_factor = glm::vec4{
+                    cpu_prim.base_color_factor = glm::vec4{
                         pbr.base_color_factor[0],
                         pbr.base_color_factor[1],
                         pbr.base_color_factor[2],
                         pbr.base_color_factor[3],
                     };
-                    gpu_prim.metallic_factor = pbr.metallic_factor;
-                    gpu_prim.roughness_factor = pbr.roughness_factor;
-                    gpu_prim.albedo_tex = load_or_reuse_texture(
-                        pbr.base_color_texture, true, base_dir, tex_cache, out_model.textures);
-                    gpu_prim.metallic_roughness_tex = load_or_reuse_texture(
-                        pbr.metallic_roughness_texture, false, base_dir, tex_cache, out_model.textures);
+                    cpu_prim.metallic_factor = pbr.metallic_factor;
+                    cpu_prim.roughness_factor = pbr.roughness_factor;
+                    cpu_prim.albedo_tex = decode_or_reuse_cpu_texture(
+                        pbr.base_color_texture, true, base_dir, max_texture_dim, tex_cache, out_model.textures);
+                    cpu_prim.metallic_roughness_tex = decode_or_reuse_cpu_texture(
+                        pbr.metallic_roughness_texture, false, base_dir, max_texture_dim, tex_cache, out_model.textures);
                 }
-                gpu_prim.normal_tex = load_or_reuse_texture(
-                    mat.normal_texture, false, base_dir, tex_cache, out_model.textures);
+                cpu_prim.normal_tex = decode_or_reuse_cpu_texture(
+                    mat.normal_texture, false, base_dir, max_texture_dim, tex_cache, out_model.textures);
             }
 
-            out_model.total_triangles += gpu_prim.index_count / 3u;
-            out_model.total_vram_bytes += gpu_prim.vram_bytes;
-            out_model.primitives.push_back(std::move(gpu_prim));
+            out_model.total_triangles += static_cast<std::uint32_t>(cpu_prim.indices.size() / 3u);
+            out_model.primitives.push_back(std::move(cpu_prim));
         }
     };
 
@@ -914,17 +992,110 @@ bool GltfImporter::load(
     }
 
     if (out_model.primitives.empty()) {
-        out_model.destroy();
+        out_model.clear();
         out_error = "No valid triangle primitives found in glTF asset";
         return false;
     }
 
-    for (const auto& tex : out_model.textures) {
-        out_model.total_vram_bytes += tex.vram_bytes();
-    }
     out_model.aabb_min = min_bound;
     out_model.aabb_max = max_bound;
     return true;
+}
+
+bool GltfImporter::upload_cpu_model(
+    const CpuMeshModel& cpu_model,
+    GpuMeshModel& out_model,
+    std::string& out_error,
+    const rhi::TextureBudgetConfig& budget,
+    const rhi::TextureCompressionCaps* caps) {
+    out_model.destroy();
+    out_error.clear();
+
+    if (!cpu_model.is_valid()) {
+        out_error = "CPU mesh model contains zero primitives";
+        return false;
+    }
+
+    rhi::TextureCompressionCaps probed_caps{};
+    const rhi::TextureCompressionCaps* effective_caps = caps;
+    if (!effective_caps && budget.enable_compression) {
+        probed_caps = rhi::probe_texture_compression_caps();
+        effective_caps = &probed_caps;
+    }
+
+    out_model.textures.reserve(cpu_model.textures.size());
+    for (const CpuTextureData& ct : cpu_model.textures) {
+        rhi::Texture2D tex;
+        if (ct.width > 0 && ct.height > 0 && !ct.rgba_pixels.empty()) {
+            (void)tex.create_rgba8(
+                ct.width,
+                ct.height,
+                ct.rgba_pixels.data(),
+                ct.srgb,
+                true,
+                ct.wrap_s,
+                ct.wrap_t,
+                GL_LINEAR_MIPMAP_LINEAR,
+                GL_LINEAR,
+                &budget,
+                effective_caps);
+        }
+        out_model.textures.push_back(std::move(tex));
+    }
+
+    out_model.primitives.reserve(cpu_model.primitives.size());
+    for (const CpuPrimitive& cp : cpu_model.primitives) {
+        GpuPrimitive gpu_prim;
+        const bool uploaded = cp.skinned
+            ? upload_skinned_primitive_gpu(cp.skinned_vertices, cp.indices, gpu_prim)
+            : upload_static_primitive_gpu(cp.static_vertices, cp.indices, gpu_prim);
+        if (!uploaded) {
+            continue;
+        }
+        gpu_prim.base_color_factor = cp.base_color_factor;
+        gpu_prim.metallic_factor = cp.metallic_factor;
+        gpu_prim.roughness_factor = cp.roughness_factor;
+        gpu_prim.albedo_tex = cp.albedo_tex;
+        gpu_prim.normal_tex = cp.normal_tex;
+        gpu_prim.metallic_roughness_tex = cp.metallic_roughness_tex;
+
+        out_model.total_triangles += gpu_prim.index_count / 3u;
+        out_model.total_vram_bytes += gpu_prim.vram_bytes;
+        if (gpu_prim.skinned) {
+            out_model.has_skin = true;
+        }
+        out_model.primitives.push_back(std::move(gpu_prim));
+    }
+
+    if (out_model.primitives.empty()) {
+        out_model.destroy();
+        out_error = "OpenGL 4.5 DSA upload failed for all primitives";
+        return false;
+    }
+
+    out_model.skeleton = cpu_model.skeleton;
+    out_model.has_skin = out_model.has_skin && !out_model.skeleton.empty();
+    out_model.aabb_min = cpu_model.aabb_min;
+    out_model.aabb_max = cpu_model.aabb_max;
+    for (const auto& tex : out_model.textures) {
+        out_model.total_vram_bytes += tex.vram_bytes();
+    }
+    return true;
+}
+
+bool GltfImporter::load(
+    const std::filesystem::path& path,
+    GpuMeshModel& out_model,
+    std::string& out_error,
+    const rhi::TextureBudgetConfig& budget,
+    const rhi::TextureCompressionCaps* caps) {
+    out_model.destroy();
+    CpuMeshModel cpu_model;
+    const int max_dim = rhi::max_texture_dimension_for_quality(budget.quality);
+    if (!load_cpu_model(path, cpu_model, out_error, max_dim)) {
+        return false;
+    }
+    return upload_cpu_model(cpu_model, out_model, out_error, budget, caps);
 }
 
 }  // namespace irige::assets

@@ -277,6 +277,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(IRIGE_RUNTIME_SOURCES
     src/animation/animation_player.cpp
+    src/assets/asset_streamer.cpp
     src/assets/gltf_importer.cpp
     src/audio/audio_engine.cpp
     src/rhi/framebuffer.cpp
