@@ -278,8 +278,13 @@ endif()
 set(IRIGE_RUNTIME_SOURCES
     src/animation/animation_player.cpp
     src/assets/asset_streamer.cpp
-    src/assets/gltf_importer.cpp
+    src/assets/asset_streamer_worker.cpp
+    src/assets/gltf_cpu_decode.cpp
+    src/assets/gltf_gpu_upload.cpp
+    src/assets/gltf_skeleton_import.cpp
+    src/assets/gltf_texture_decode.cpp
     src/audio/audio_engine.cpp
+    src/audio/audio_playback.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/instanced_pass.cpp
@@ -294,7 +299,10 @@ set(IRIGE_RUNTIME_SOURCES
     src/scene/picking.cpp
     src/scene/project_manifest.cpp
     src/scene/scene.cpp
-    src/scene/scene_serializer.cpp
+    src/scene/scene_parse_helpers.cpp
+    src/scene/scene_reader.cpp
+    src/scene/scene_writer.cpp
+    src/scripting/native_library_loader.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
 )
