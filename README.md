@@ -94,6 +94,30 @@ Irige combines three layers where each language plays to its strengths:
   - Pressing **Play** engages camera-relative `WASD` movement (`Shift` sprint, `Space` jump, `RMB` third-person orbit, `Wheel` arm zoom), collision-aware spring-arm smoothing, and lossless **Play -> Stop** state restoration (`0` C++ / Rust / ImGui per-frame heap allocations).
   - Exposes `get_character_grounded` and `apply_character_impulse` on `IrigeEngineAPI` (`include/irige/script_api.h`) for Rust and C++20 native scripts.
 
+### Stage 7 CPU/GPU Performance Upgrades, Modular OOP Refactor & Built-In Profiler
+- **L2-Cached Heightmap & Rust Worker Thread Pool (`crates/irige_core`, `include/irige/c_api.h`)**:
+  - Pre-bakes a `256x256` float heightmap cache (`IrigeHeightmap`, ~256 KB) rebuilt only when terrain `world_size`, `max_height`, `seed`, or `octaves` change, exposed via `irige_ecs_sync_heightmap` and `irige_physics_sync_heightmap`.
+  - Replaces per-entity 9-octave noise evaluation in `irige_ecs_step` and terrain grounding / spring-arm raycasts in `physics.rs` with O(1) bilinear height and central-difference normal lookups.
+  - Persistent zero-per-frame-allocation Rust `WorkerPool` (`std::thread` pool capped up to 8 workers) splits 10,000+ entity SoA arrays into cache-line-aligned 64-entity parallel chunks with bit-exact deterministic output.
+- **Triple-Buffered Ring SSBO (`src/rhi/instanced_pass.hpp/.cpp`, `src/rhi/gl_loader.*`)**:
+  - Allocates a 3-frame triple-buffered ring SSBO and matching indirect command buffer honoring `GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT`, advancing per-frame byte cursors across Shadow Swarm, Shadow Player, Color Swarm, and Color Player draws and binding exact ranges via `glBindBufferRange`.
+- **Modular OOP Engine & Editor Architecture (`src/runtime/`, `src/rhi/`, `src/editor/panels/`)**:
+  - **`EngineRuntime`**: UI-free and GL-free runtime owning `Scene`, `Camera`, `IrigeEcsWorld`, `IrigePhysicsWorld`, `AudioEngine`, `NativeScriptHost`, snapshots, and fixed-timestep simulation stepping.
+  - **`RenderPipeline`**: Owns `GLRenderer`, `Framebuffer`, `ShadowPass`, `InstancedPass`, `MeshPass`, `MeshLibrary`, and glTF asset cache, executing Shadow and Offscreen PBR Color passes via `LinearArena` staging.
+  - **Modular Panels (`IEditorPanel`)**: `SceneTreePanel`, `InspectorPanel`, `ViewportPanel`, and `AssetConsolePanel` driven by a lean `EditorApp` coordinator.
+- **Built-In Per-Pass Frame Profiler (`src/core/profiler.hpp`, `AssetConsolePanel`)**:
+  - Zero-allocation `FrameProfiler` tracking smoothed/raw/peak CPU milliseconds for `ECS Step`, `Physics`, `Audio`, `Cull & Pack`, `Shadow Pass`, `Color Pass`, `Editor UI`, and `Total Frame`, visualized live inside the **Profiler** tab (`0` C++ / Rust / ImGui heap allocations per steady-state frame).
+
+### Stage 8 3D Spatial Audio Engine (`miniaudio`), `AudioSource3D` & Script Audio Triggers
+- **Isolated `miniaudio` `0.11.26` Integration (`src/third_party/audio_deps.c`, `assets/audio/`)**:
+  - Compiled inside a warning-isolated C11 static library (`irige_audio_deps`) decoding `.wav`, `.mp3`, `.flac`, and `.ogg` (`stb_vorbis`) assets with bundled procedural `.wav` clips (`ambient_pad.wav`, `beacon_chime.wav`).
+- **OOP Zero-Allocation 3D `AudioEngine` (`src/audio/audio_engine.hpp/.cpp`)**:
+  - Fixed-capacity (`kMaxAudioSources = 64`) sound slots synchronized with `EngineRuntime` `Play / Pause / Stop` lifecycle, automatic **Null backend (`ma_backend_null`)** fallback when audio hardware is unavailable, and live 3D camera listener tracking (`0` per-frame heap allocations).
+- **Godot-Style `AudioSource3D` & Editor Workflow (`src/scene/`, `src/editor/panels/`)**:
+  - Serialized `NodeType::AudioSource3D` (`audio_path`, `volume`, `pitch`, `min_distance`, `max_distance`, `spatialized`, `looping`, `autoplay`), viewport picking/gizmo support, starter `BeaconAudio` node near `SamplePillar`, Inspector preview controls, `[AUDIO]` badges in the Asset Browser, and live `ProfilePass::Audio` profiler telemetry.
+- **Native Script Audio Triggers (`include/irige/script_api.h`, `src/runtime/engine_runtime.cpp`)**:
+  - Exposes `play_audio_node`, `stop_audio_node`, and `set_audio_volume` on `IrigeEngineAPI` for Rust and C++20 native scripts.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -101,7 +125,7 @@ Irige combines three layers where each language plays to its strengths:
 - **Rust toolchain** (`cargo` & `rustc` via [rustup](https://rustup.rs))
 - **C++20 / C11 compiler**: GCC 12+, Clang 15+, MSVC 2022+, or MinGW-w64
 
-CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, Dear ImGui (`docking`), `ImGuizmo`, `cgltf`, and `stb`.
+CMake automatically locates `cargo`, builds `crates/irige_core` and `examples/scripts/rust_day_cycle`, compiles `examples/scripts/cpp_camera_bob`, and fetches GLFW 3.4, GLM 1.0.1, Dear ImGui (`docking`), `ImGuizmo`, `cgltf`, `stb`, and `miniaudio` `0.11.26`.
 
 > **Linux note:** Ensure X11/Wayland and OpenGL development headers are installed:
 > ```bash
@@ -161,23 +185,9 @@ Optional flags:
 - `F1` — Toggle wireframe / shaded rendering
 - `Ctrl + Q` — Quit editor
 
-### Stage 7 CPU/GPU Performance Upgrades, Modular OOP Refactor & Built-In Profiler
-- **L2-Cached Heightmap & Rust Worker Thread Pool (`crates/irige_core`, `include/irige/c_api.h`)**:
-  - Pre-bakes a `256x256` float heightmap cache (`IrigeHeightmap`, ~256 KB) rebuilt only when terrain `world_size`, `max_height`, `seed`, or `octaves` change, exposed via `irige_ecs_sync_heightmap` and `irige_physics_sync_heightmap`.
-  - Replaces per-entity 9-octave noise evaluation in `irige_ecs_step` and terrain grounding / spring-arm raycasts in `physics.rs` with O(1) bilinear height and central-difference normal lookups.
-  - Persistent zero-per-frame-allocation Rust `WorkerPool` (`std::thread` pool capped up to 8 workers) splits 10,000+ entity SoA arrays into cache-line-aligned 64-entity parallel chunks with bit-exact deterministic output.
-- **Triple-Buffered Ring SSBO (`src/rhi/instanced_pass.hpp/.cpp`, `src/rhi/gl_loader.*`)**:
-  - Allocates a 3-frame triple-buffered ring SSBO and matching indirect command buffer honoring `GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT`, advancing per-frame byte cursors across Shadow Swarm, Shadow Player, Color Swarm, and Color Player draws and binding exact ranges via `glBindBufferRange`.
-- **Modular OOP Engine & Editor Architecture (`src/runtime/`, `src/rhi/`, `src/editor/panels/`)**:
-  - **`EngineRuntime`**: UI-free and GL-free runtime owning `Scene`, `Camera`, `IrigeEcsWorld`, `IrigePhysicsWorld`, `NativeScriptHost`, snapshots, and fixed-timestep simulation stepping.
-  - **`RenderPipeline`**: Owns `GLRenderer`, `Framebuffer`, `ShadowPass`, `InstancedPass`, `MeshPass`, `MeshLibrary`, and glTF asset cache, executing Shadow and Offscreen PBR Color passes via `LinearArena` staging.
-  - **Modular Panels (`IEditorPanel`)**: `SceneTreePanel`, `InspectorPanel`, `ViewportPanel`, and `AssetConsolePanel` driven by a lean `EditorApp` coordinator.
-- **Built-In Per-Pass Frame Profiler (`src/core/profiler.hpp`, `AssetConsolePanel`)**:
-  - Zero-allocation `FrameProfiler` tracking smoothed/raw/peak CPU milliseconds for `ECS Step`, `Physics`, `Cull & Pack`, `Shadow Pass`, `Color Pass`, `Editor UI`, and `Total Frame`, visualized live inside the **Profiler** tab (`0` C++ / Rust / ImGui heap allocations per steady-state frame).
-
 ## Roadmap
-- **Stage 8:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
-- **Stage 9:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 9:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and glTF skeletal animation playback.
+- **Stage 10:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
