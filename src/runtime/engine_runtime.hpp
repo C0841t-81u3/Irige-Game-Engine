@@ -1,10 +1,14 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 
+#include "animation/animation_player.hpp"
+#include "assets/skeleton.hpp"
 #include "audio/audio_engine.hpp"
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
@@ -43,6 +47,7 @@ struct RuntimeHooks {
     bool (*assign_node_model)(void* render_user, scene::SceneNode& node, std::string_view raw_path){nullptr};
     void (*clear_model_cache)(void* render_user) noexcept{nullptr};
     scene::LocalBounds (*lookup_node_bounds)(void* render_user, const scene::SceneNode& node) noexcept{nullptr};
+    const assets::Skeleton* (*lookup_node_skeleton)(void* render_user, const scene::SceneNode& node) noexcept{nullptr};
     void (*resize_shadow_map)(void* render_user, int resolution) noexcept{nullptr};
     void (*on_terrain_stats)(
         void* user,
@@ -92,8 +97,14 @@ public:
     void regenerate_terrain(bool ground_starter_nodes = false);
     void sync_terrain_heightmaps() noexcept;
     void sync_physics_colliders() noexcept;
+    static constexpr std::size_t kMaxAnimatedNodes = 64;
+
     bool sync_audio_source(const scene::SceneNode& node);
     void sync_all_audio_sources();
+    void sync_all_animations(bool reset_pose = false) noexcept;
+    void sync_node_animation(scene::SceneNode& node) noexcept;
+    bool play_node_animation(scene::NodeId node_id, int clip_index, float crossfade_sec) noexcept;
+    bool set_node_animation_time(scene::NodeId node_id, float time_sec) noexcept;
     void rebuild_scene_gpu_and_ecs();
     void attach_default_example_scripts();
 
@@ -127,6 +138,9 @@ public:
     [[nodiscard]] const scene::SceneNode* find_follow_character() const noexcept;
     [[nodiscard]] float sample_terrain_height(float x, float z) const noexcept;
     [[nodiscard]] scene::LocalBounds lookup_node_bounds(const scene::SceneNode& node) const noexcept;
+    [[nodiscard]] const assets::Skeleton* lookup_node_skeleton(const scene::SceneNode& node) const noexcept;
+    [[nodiscard]] const animation::AnimationPlayer* find_animation_player(scene::NodeId node_id) const noexcept;
+    [[nodiscard]] std::span<const glm::mat4> node_skin_matrices(scene::NodeId node_id) const noexcept;
     [[nodiscard]] scene::NodeId pick_viewport_point(
         glm::vec2 point_px,
         glm::vec2 rect_min_px,
@@ -176,9 +190,28 @@ private:
     static std::uint32_t api_spawn_swarm(void* ctx, std::uint32_t count);
     static int api_get_character_grounded(void* ctx, IrigeNodeId node_id);
     static int api_apply_character_impulse(void* ctx, IrigeNodeId node_id, const IrigeVec3* impulse);
+    struct AnimSlot {
+        scene::NodeId node_id{scene::kInvalidNodeId};
+        animation::AnimationPlayer player{};
+        int last_auto_clip{-1};
+        int last_model_cache_idx{-1};
+        bool bound{false};
+    };
+
+    [[nodiscard]] AnimSlot* find_anim_slot(scene::NodeId node_id) noexcept;
+    [[nodiscard]] const AnimSlot* find_anim_slot(scene::NodeId node_id) const noexcept;
+    [[nodiscard]] AnimSlot* acquire_anim_slot(scene::NodeId node_id) noexcept;
+    void clear_anim_slots() noexcept;
+    void step_animations(float dt, core::FrameProfiler* profiler) noexcept;
+
     static int api_play_audio_node(void* ctx, std::int32_t node_id);
     static int api_stop_audio_node(void* ctx, std::int32_t node_id);
     static int api_set_audio_volume(void* ctx, std::int32_t node_id, float volume);
+    static int api_play_animation(
+        void* ctx,
+        std::int32_t node_id,
+        std::int32_t clip_index,
+        float crossfade_sec);
 
     std::filesystem::path exe_dir_{};
     std::filesystem::path engine_root_{};
@@ -195,6 +228,7 @@ private:
     IrigePhysicsWorld* physics_world_{nullptr};
     scripting::NativeScriptHost script_host_{};
     audio::AudioEngine audio_engine_{};
+    std::array<AnimSlot, kMaxAnimatedNodes> anim_slots_{};
 
     SimulationState sim_state_{SimulationState::Stopped};
     bool colliders_dirty_{true};

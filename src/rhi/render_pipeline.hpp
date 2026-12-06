@@ -7,9 +7,11 @@
 #include <string_view>
 
 #include "assets/gltf_importer.hpp"
+#include "assets/skeleton.hpp"
 #include "core/arena.hpp"
 #include "core/profiler.hpp"
 #include "irige/script_api.h"
+#include "rhi/bone_palette_buffer.hpp"
 #include "rhi/framebuffer.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
@@ -85,6 +87,7 @@ public:
     void clear_model_cache() noexcept;
     [[nodiscard]] const assets::GpuMeshModel* cached_model(int cache_idx) const noexcept;
     [[nodiscard]] scene::LocalBounds lookup_node_bounds(const scene::SceneNode& node) const noexcept;
+    [[nodiscard]] const assets::Skeleton* lookup_node_skeleton(const scene::SceneNode& node) const noexcept;
 
     void reset_last_stats(std::uint32_t total_entities = 0u) noexcept {
         last_stats_ = RenderStats{0u, 0u, total_entities};
@@ -113,6 +116,7 @@ private:
     static bool hook_assign_node_model(void* user, scene::SceneNode& node, std::string_view raw_path);
     static void hook_clear_model_cache(void* user) noexcept;
     static scene::LocalBounds hook_lookup_node_bounds(void* user, const scene::SceneNode& node) noexcept;
+    static const assets::Skeleton* hook_lookup_node_skeleton(void* user, const scene::SceneNode& node) noexcept;
     static void hook_resize_shadow_map(void* user, int resolution) noexcept;
 
     GLRenderer owned_renderer_{};
@@ -124,6 +128,7 @@ private:
     InstancedPass instanced_pass_{};
     ShadowPass shadow_pass_{};
     MeshPass mesh_pass_{};
+    BonePaletteBuffer bone_palette_{};
     std::array<CachedModelAsset, kMaxModelAssets> model_cache_{};
 
     std::filesystem::path exe_dir_{};

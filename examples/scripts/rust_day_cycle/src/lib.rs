@@ -54,6 +54,7 @@ pub struct IrigeEngineAPI {
     pub play_audio_node: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32) -> i32>,
     pub stop_audio_node: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32) -> i32>,
     pub set_audio_volume: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32, volume: f32) -> i32>,
+    pub play_animation: Option<unsafe extern "C" fn(ctx: *mut c_void, node_id: i32, clip_index: i32, crossfade_sec: f32) -> i32>,
 }
 
 #[repr(C)]

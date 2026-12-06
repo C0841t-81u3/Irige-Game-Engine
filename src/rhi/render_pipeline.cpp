@@ -119,6 +119,7 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_instanced.frag"),
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_mesh.vert"),
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_mesh.frag"),
+        runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_skinned.vert"),
     };
     if (!shadow_pass_.init(shadow_paths, desc.initial_shadow_res)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize directional shadow pass");
@@ -128,10 +129,18 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
 
     const std::string mesh_vert = runtime::EngineRuntime::resolve_asset_file(
         exe_dir_, project_root_, engine_root_, "shaders/pbr_mesh.vert");
+    const std::string mesh_skinned_vert = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/pbr_skinned.vert");
     const std::string mesh_frag = runtime::EngineRuntime::resolve_asset_file(
         exe_dir_, project_root_, engine_root_, "shaders/pbr_mesh.frag");
-    if (!mesh_pass_.init(mesh_vert, mesh_frag)) {
+    if (!mesh_pass_.init(mesh_vert, mesh_skinned_vert, mesh_frag)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize glTF PBR mesh pass");
+        shutdown();
+        return false;
+    }
+
+    if (!bone_palette_.init()) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize GPU bone palette SSBO");
         shutdown();
         return false;
     }
@@ -141,6 +150,7 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
 
 void RenderPipeline::shutdown() noexcept {
     clear_model_cache();
+    bone_palette_.shutdown();
     mesh_pass_.shutdown();
     shadow_pass_.shutdown();
     instanced_pass_.shutdown();
@@ -166,6 +176,7 @@ void RenderPipeline::fill_runtime_hooks(runtime::RuntimeHooks& hooks) noexcept {
     hooks.assign_node_model = &RenderPipeline::hook_assign_node_model;
     hooks.clear_model_cache = &RenderPipeline::hook_clear_model_cache;
     hooks.lookup_node_bounds = &RenderPipeline::hook_lookup_node_bounds;
+    hooks.lookup_node_skeleton = &RenderPipeline::hook_lookup_node_skeleton;
     hooks.resize_shadow_map = &RenderPipeline::hook_resize_shadow_map;
 }
 
@@ -211,6 +222,17 @@ scene::LocalBounds RenderPipeline::lookup_node_bounds(const scene::SceneNode& no
         }
     }
     return scene::LocalBounds{};
+}
+
+const assets::Skeleton* RenderPipeline::lookup_node_skeleton(const scene::SceneNode& node) const noexcept {
+    if (node.type == scene::NodeType::MeshInstance || node.type == scene::NodeType::CharacterBody3D) {
+        if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
+            if (model->is_skinned()) {
+                return &model->skeleton;
+            }
+        }
+    }
+    return nullptr;
 }
 
 bool RenderPipeline::assign_node_model(scene::SceneNode& node, std::string_view raw_path) {
@@ -289,6 +311,7 @@ RenderStats RenderPipeline::render_frame(
     const IrigeEcsWorld* ecs_world = runtime.ecs_world();
 
     instanced_pass_.begin_frame();
+    bone_palette_.begin_frame();
 
     auto frame_slot = frame_arena.alloc_array<FrameUniforms>(1);
     if (frame_slot.empty()) {
@@ -319,7 +342,7 @@ RenderStats RenderPipeline::render_frame(
     std::uint32_t visible_entities = 0u;
     std::uint32_t draw_calls = 0u;
 
-    // Pack active CharacterBody3D capsules into transient per-frame linear arena
+    // Pack active fallback CharacterBody3D capsules (when no glTF model is assigned)
     std::span<IrigeInstanceData> char_color_instances;
     std::span<IrigeInstanceData> char_shadow_instances;
     std::span<DrawElementsIndirectCommand> char_cmd_scratch;
@@ -329,7 +352,8 @@ RenderStats RenderPipeline::render_frame(
     if (instanced_pass_.is_valid() && mesh_library_.is_valid()) {
         std::size_t max_chars = 0u;
         for (const auto& node : scene.nodes()) {
-            if (node.active && node.type == scene::NodeType::CharacterBody3D) {
+            if (node.active && node.type == scene::NodeType::CharacterBody3D &&
+                !cached_model(node.model_cache_idx)) {
                 ++max_chars;
             }
         }
@@ -338,7 +362,8 @@ RenderStats RenderPipeline::render_frame(
             char_shadow_instances = frame_arena.alloc_array<IrigeInstanceData>(max_chars);
             char_cmd_scratch = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
             for (const auto& node : scene.nodes()) {
-                if (!node.active || node.type != scene::NodeType::CharacterBody3D) {
+                if (!node.active || node.type != scene::NodeType::CharacterBody3D ||
+                    cached_model(node.model_cache_idx)) {
                     continue;
                 }
                 const float rad_scale = std::max(node.character.capsule_radius, 0.1f) / 0.46f;
@@ -421,11 +446,20 @@ RenderStats RenderPipeline::render_frame(
                         shadow_cmds);
                 }
                 for (const auto& node : scene.nodes()) {
-                    if (!node.active || node.type != scene::NodeType::MeshInstance || !node.cast_shadows) {
+                    if (!node.active || !node.cast_shadows ||
+                        (node.type != scene::NodeType::MeshInstance &&
+                         node.type != scene::NodeType::CharacterBody3D)) {
                         continue;
                     }
                     if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
-                        draw_calls += shadow_pass_.draw_model(*model, scene.world_matrix(node.id));
+                        const std::span<const glm::mat4> skin_mats = model->is_skinned()
+                            ? runtime.node_skin_matrices(node.id)
+                            : std::span<const glm::mat4>{};
+                        draw_calls += shadow_pass_.draw_model(
+                            *model,
+                            scene.world_matrix(node.id),
+                            model->is_skinned() ? &bone_palette_ : nullptr,
+                            skin_mats);
                     }
                 }
                 if (char_shadow_count > 0u && !char_cmd_scratch.empty()) {
@@ -484,17 +518,24 @@ RenderStats RenderPipeline::render_frame(
         }
         if (mesh_pass_.is_valid()) {
             for (const auto& node : scene.nodes()) {
-                if (!node.active || node.type != scene::NodeType::MeshInstance) {
+                if (!node.active ||
+                    (node.type != scene::NodeType::MeshInstance &&
+                     node.type != scene::NodeType::CharacterBody3D)) {
                     continue;
                 }
                 if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
+                    const std::span<const glm::mat4> skin_mats = model->is_skinned()
+                        ? runtime.node_skin_matrices(node.id)
+                        : std::span<const glm::mat4>{};
                     draw_calls += mesh_pass_.draw_model(
                         frame,
                         *model,
                         scene.world_matrix(node.id),
                         node.albedo_tint,
                         node.metallic_scale,
-                        node.roughness_scale);
+                        node.roughness_scale,
+                        model->is_skinned() ? &bone_palette_ : nullptr,
+                        skin_mats);
                 }
             }
         }
@@ -536,6 +577,13 @@ void RenderPipeline::hook_clear_model_cache(void* user) noexcept {
 scene::LocalBounds RenderPipeline::hook_lookup_node_bounds(void* user, const scene::SceneNode& node) noexcept {
     const auto* self = static_cast<const RenderPipeline*>(user);
     return self ? self->lookup_node_bounds(node) : scene::LocalBounds{};
+}
+
+const assets::Skeleton* RenderPipeline::hook_lookup_node_skeleton(
+    void* user,
+    const scene::SceneNode& node) noexcept {
+    const auto* self = static_cast<const RenderPipeline*>(user);
+    return self ? self->lookup_node_skeleton(node) : nullptr;
 }
 
 void RenderPipeline::hook_resize_shadow_map(void* user, int resolution) noexcept {
