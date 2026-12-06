@@ -136,27 +136,17 @@ struct SwarmSettings {
     std::uint32_t spawn_seed{2026u};
 };
 
-struct SceneSnapshotEntry {
-    NodeId id{kInvalidNodeId};
-    Transform transform{};
-    bool active{true};
-    glm::vec3 albedo_tint{1.0f, 1.0f, 1.0f};
-    float metallic_scale{1.0f};
-    float roughness_scale{1.0f};
-    bool cast_shadows{true};
-    CharacterSettings character{};
-    IrigeCharacterState character_state{};
-    AudioSourceSettings audio{};
-    AnimationSettings animation{};
-};
-
-/// Fixed-size scene state snapshot for lossless Play -> Stop restoration (zero heap allocation).
+/// Fixed-size scene state snapshot for lossless Play -> Stop & Undo/Redo restoration (zero heap allocation).
 struct SceneSnapshot {
-    std::array<SceneSnapshotEntry, kMaxSceneNodes> entries{};
+    std::array<SceneNode, kMaxSceneNodes> entries{};
     std::size_t count{0};
+    NodeId next_id{1};
     SunSettings sun{};
+    TerrainSettings terrain{};
     SwarmSettings swarm{};
     float camera_fov{55.0f};
+    float camera_move_speed{28.0f};
+    bool camera_clamp_to_terrain{true};
 };
 
 /// Flat contiguous scene node store with parent-child links and zero per-frame heap allocations.
@@ -203,6 +193,7 @@ public:
     void sync_to_sun_from_node() noexcept;
     void sync_from_sun_to_node() noexcept;
 
+    void capture_snapshot_into(const Camera& cam, SceneSnapshot& out) const noexcept;
     [[nodiscard]] SceneSnapshot capture_snapshot(const Camera& cam) const noexcept;
     void restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept;
 

@@ -90,7 +90,8 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
         initialized_owned_renderer_ = true;
     }
 
-    if (!viewport_fbo_.create(desc.initial_viewport_w, desc.initial_viewport_h)) {
+    if (desc.use_offscreen_fbo &&
+        !viewport_fbo_.create(desc.initial_viewport_w, desc.initial_viewport_h)) {
         log_message(IRIGE_LOG_ERROR, "[RHI] Failed to create offscreen viewport FBO");
         shutdown();
         return false;
@@ -300,11 +301,39 @@ RenderStats RenderPipeline::render_frame(
     const runtime::EngineRuntime& runtime,
     core::LinearArena& frame_arena,
     core::FrameProfiler* profiler) noexcept {
+    return render_to_target(
+        runtime,
+        frame_arena,
+        profiler,
+        false,
+        viewport_fbo_.width(),
+        viewport_fbo_.height());
+}
+
+RenderStats RenderPipeline::render_backbuffer(
+    const runtime::EngineRuntime& runtime,
+    core::LinearArena& frame_arena,
+    int width,
+    int height,
+    core::FrameProfiler* profiler) noexcept {
+    return render_to_target(runtime, frame_arena, profiler, true, width, height);
+}
+
+RenderStats RenderPipeline::render_to_target(
+    const runtime::EngineRuntime& runtime,
+    core::LinearArena& frame_arena,
+    core::FrameProfiler* profiler,
+    bool to_backbuffer,
+    int target_w,
+    int target_h) noexcept {
     RenderStats stats{};
     if (!active_renderer_) {
         last_stats_ = stats;
         return stats;
     }
+
+    const int safe_w = std::max(1, target_w);
+    const int safe_h = std::max(1, target_h);
 
     const auto& scene = runtime.scene();
     const auto& camera = runtime.camera();
@@ -320,8 +349,7 @@ RenderStats RenderPipeline::render_frame(
     }
 
     auto& frame = frame_slot[0];
-    const float aspect = static_cast<float>(viewport_fbo_.width()) /
-                         static_cast<float>(std::max(1, viewport_fbo_.height()));
+    const float aspect = static_cast<float>(safe_w) / static_cast<float>(safe_h);
     frame.view_proj = camera.projection_matrix(aspect) * camera.view_matrix();
 
     const scene::SceneNode* terrain_node = scene.find_node(scene.terrain_node_id());
@@ -498,12 +526,18 @@ RenderStats RenderPipeline::render_frame(
         }
     }
 
-    // 3. Color PBR Render Pass into Offscreen Viewport FBO
+    // 3. Color PBR Render Pass (offscreen FBO for Editor or direct backbuffer for Standalone)
     {
         core::ScopedProfilePass color_scope(profiler, core::ProfilePass::ColorPass);
-        viewport_fbo_.bind();
-        active_renderer_->resize(viewport_fbo_.width(), viewport_fbo_.height());
-        active_renderer_->begin_frame();
+        if (to_backbuffer) {
+            active_renderer_->begin_backbuffer_pass(safe_w, safe_h);
+            active_renderer_->resize(safe_w, safe_h);
+            active_renderer_->begin_frame();
+        } else {
+            viewport_fbo_.bind();
+            active_renderer_->resize(safe_w, safe_h);
+            active_renderer_->begin_frame();
+        }
         if (terrain_active) {
             active_renderer_->draw_terrain(frame);
             ++draw_calls;
@@ -547,7 +581,9 @@ RenderStats RenderPipeline::render_frame(
                 std::span<const IrigeInstanceData>{char_color_instances.data(), char_color_count},
                 char_cmd_scratch);
         }
-        viewport_fbo_.unbind();
+        if (!to_backbuffer) {
+            viewport_fbo_.unbind();
+        }
     }
 
     stats.draw_calls = draw_calls;

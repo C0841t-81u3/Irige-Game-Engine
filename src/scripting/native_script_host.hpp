@@ -52,6 +52,11 @@ public:
 
     [[nodiscard]] bool can_resolve(std::string_view raw_path) const;
 
+    static bool resolve_library_path(
+        std::string_view raw_path,
+        const std::filesystem::path& base_dir,
+        std::filesystem::path& out_path);
+
     void start_all(const scene::Scene& scene);
     void pause_all() noexcept;
     void resume_all() noexcept;

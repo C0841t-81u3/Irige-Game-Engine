@@ -211,6 +211,13 @@ void NativeScriptHost::emit_log(IrigeLogLevel level, const char* msg) const noex
 }
 
 bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::filesystem::path& out_path) const {
+    return resolve_library_path(raw_path, base_dir_, out_path);
+}
+
+bool NativeScriptHost::resolve_library_path(
+    std::string_view raw_path,
+    const std::filesystem::path& base_dir,
+    std::filesystem::path& out_path) {
     if (raw_path.empty()) {
         return false;
     }
@@ -230,8 +237,8 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
     if (try_candidate(input)) {
         return true;
     }
-    if (!base_dir_.empty() && input.is_relative()) {
-        if (try_candidate(base_dir_ / input)) {
+    if (!base_dir.empty() && input.is_relative()) {
+        if (try_candidate(base_dir / input)) {
             return true;
         }
     }
@@ -245,7 +252,7 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
         if (try_candidate(decorated)) {
             return true;
         }
-        if (!base_dir_.empty() && decorated.is_relative() && try_candidate(base_dir_ / decorated)) {
+        if (!base_dir.empty() && decorated.is_relative() && try_candidate(base_dir / decorated)) {
             return true;
         }
 
@@ -253,7 +260,7 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
         if (try_candidate(plain_ext)) {
             return true;
         }
-        if (!base_dir_.empty() && plain_ext.is_relative() && try_candidate(base_dir_ / plain_ext)) {
+        if (!base_dir.empty() && plain_ext.is_relative() && try_candidate(base_dir / plain_ext)) {
             return true;
         }
 
@@ -263,7 +270,7 @@ bool NativeScriptHost::resolve_library_path(std::string_view raw_path, std::file
         if (try_candidate(mingw_ext)) {
             return true;
         }
-        if (!base_dir_.empty() && mingw_ext.is_relative() && try_candidate(base_dir_ / mingw_ext)) {
+        if (!base_dir.empty() && mingw_ext.is_relative() && try_candidate(base_dir / mingw_ext)) {
             return true;
         }
 #endif

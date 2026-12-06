@@ -105,6 +105,7 @@ public:
     void sync_node_animation(scene::SceneNode& node) noexcept;
     bool play_node_animation(scene::NodeId node_id, int clip_index, float crossfade_sec) noexcept;
     bool set_node_animation_time(scene::NodeId node_id, float time_sec) noexcept;
+    void sync_after_snapshot_restore(const scene::SceneSnapshot& prev);
     void rebuild_scene_gpu_and_ecs();
     void attach_default_example_scripts();
 

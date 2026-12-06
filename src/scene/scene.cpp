@@ -417,46 +417,43 @@ void Scene::sync_from_sun_to_node() noexcept {
     }
 }
 
-SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
-    SceneSnapshot snap{};
-    snap.count = count_;
+void Scene::capture_snapshot_into(const Camera& cam, SceneSnapshot& out) const noexcept {
+    out.count = count_;
+    out.next_id = next_id_;
     for (std::size_t i = 0; i < count_; ++i) {
-        snap.entries[i].id = nodes_[i].id;
-        snap.entries[i].transform = nodes_[i].transform;
-        snap.entries[i].active = nodes_[i].active;
-        snap.entries[i].albedo_tint = nodes_[i].albedo_tint;
-        snap.entries[i].metallic_scale = nodes_[i].metallic_scale;
-        snap.entries[i].roughness_scale = nodes_[i].roughness_scale;
-        snap.entries[i].cast_shadows = nodes_[i].cast_shadows;
-        snap.entries[i].character = nodes_[i].character;
-        snap.entries[i].character_state = nodes_[i].character_state;
-        snap.entries[i].audio = nodes_[i].audio;
-        snap.entries[i].animation = nodes_[i].animation;
+        out.entries[i] = nodes_[i];
     }
-    snap.sun = sun_;
-    snap.swarm = swarm_;
-    snap.camera_fov = cam.fov_deg;
+    out.sun = sun_;
+    out.terrain = terrain_;
+    out.swarm = swarm_;
+    out.camera_fov = cam.fov_deg;
+    out.camera_move_speed = cam.move_speed;
+    out.camera_clamp_to_terrain = cam.clamp_to_terrain;
+}
+
+SceneSnapshot Scene::capture_snapshot(const Camera& cam) const noexcept {
+    SceneSnapshot snap;
+    capture_snapshot_into(cam, snap);
     return snap;
 }
 
 void Scene::restore_snapshot(const SceneSnapshot& snap, Camera& cam) noexcept {
-    for (std::size_t i = 0; i < snap.count; ++i) {
-        if (SceneNode* node = find_node(snap.entries[i].id)) {
-            node->transform = snap.entries[i].transform;
-            node->active = snap.entries[i].active;
-            node->albedo_tint = snap.entries[i].albedo_tint;
-            node->metallic_scale = snap.entries[i].metallic_scale;
-            node->roughness_scale = snap.entries[i].roughness_scale;
-            node->cast_shadows = snap.entries[i].cast_shadows;
-            node->character = snap.entries[i].character;
-            node->character_state = snap.entries[i].character_state;
-            node->audio = snap.entries[i].audio;
-            node->animation = snap.entries[i].animation;
-        }
+    const std::size_t clamped_count = std::min(snap.count, kMaxSceneNodes);
+    for (std::size_t i = 0; i < clamped_count; ++i) {
+        nodes_[i] = snap.entries[i];
     }
+    for (std::size_t i = clamped_count; i < count_; ++i) {
+        nodes_[i] = SceneNode{};
+    }
+    count_ = clamped_count;
+    next_id_ = std::max<NodeId>(snap.next_id, 1);
+    resolve_role_ids();
     sun_ = snap.sun;
+    terrain_ = snap.terrain;
     swarm_ = snap.swarm;
     cam.fov_deg = snap.camera_fov;
+    cam.move_speed = snap.camera_move_speed;
+    cam.clamp_to_terrain = snap.camera_clamp_to_terrain;
     sync_to_camera(cam);
     sync_from_sun_to_node();
 }

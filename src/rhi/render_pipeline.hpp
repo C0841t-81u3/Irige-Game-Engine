@@ -37,6 +37,7 @@ struct RenderPipelineInitDesc {
     int initial_viewport_w{960};
     int initial_viewport_h{540};
     int initial_shadow_res{2048};
+    bool use_offscreen_fbo{true};
     void* log_user_data{nullptr};
     void (*log_fn)(void* user, IrigeLogLevel level, const char* msg) noexcept{nullptr};
 };
@@ -71,13 +72,25 @@ public:
     /// Populates render-related function pointers on `hooks` targeting this pipeline.
     void fill_runtime_hooks(runtime::RuntimeHooks& hooks) noexcept;
 
-    /// Executes full Shadow + Offscreen PBR Color render passes from `runtime` state.
+    /// Executes full Shadow + Offscreen PBR Color render passes into `viewport_fbo_` from `runtime` state.
     RenderStats render_frame(
         const runtime::EngineRuntime& runtime,
         core::LinearArena& frame_arena,
         core::FrameProfiler* profiler = nullptr) noexcept;
 
-    void resize_viewport(int width, int height) noexcept { viewport_fbo_.resize(width, height); }
+    /// Executes full Shadow + Direct-to-Backbuffer PBR Color passes without an offscreen editor FBO.
+    RenderStats render_backbuffer(
+        const runtime::EngineRuntime& runtime,
+        core::LinearArena& frame_arena,
+        int width,
+        int height,
+        core::FrameProfiler* profiler = nullptr) noexcept;
+
+    void resize_viewport(int width, int height) noexcept {
+        if (viewport_fbo_.is_valid()) {
+            viewport_fbo_.resize(width, height);
+        }
+    }
     void resize_shadow_map(int resolution) noexcept { shadow_pass_.resize(resolution); }
     void set_wireframe(bool enabled) noexcept;
     void begin_backbuffer_pass(int width, int height) noexcept;
@@ -111,6 +124,13 @@ private:
     };
 
     void log_message(IrigeLogLevel level, const char* msg) const noexcept;
+    RenderStats render_to_target(
+        const runtime::EngineRuntime& runtime,
+        core::LinearArena& frame_arena,
+        core::FrameProfiler* profiler,
+        bool to_backbuffer,
+        int target_w,
+        int target_h) noexcept;
 
     static void hook_upload_terrain(void* user, const MeshDataView& mesh);
     static bool hook_assign_node_model(void* user, scene::SceneNode& node, std::string_view raw_path);
