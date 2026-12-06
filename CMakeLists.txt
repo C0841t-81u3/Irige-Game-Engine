@@ -273,20 +273,12 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Engine executable target
+# Editor-free Runtime Static Library (`irige_runtime_lib` - Zero ImGui / ImGuizmo)
 # ---------------------------------------------------------------------------
-set(IRIGE_ENGINE_COMMON_SOURCES
+set(IRIGE_RUNTIME_SOURCES
     src/animation/animation_player.cpp
     src/assets/gltf_importer.cpp
     src/audio/audio_engine.cpp
-    src/editor/editor_app.cpp
-    src/editor/panels/asset_console_panel.cpp
-    src/editor/panels/inspector_panel.cpp
-    src/editor/panels/scene_tree_panel.cpp
-    src/editor/panels/viewport_panel.cpp
-    src/editor/project_manager.cpp
-    src/editor/scene_file_dialog.cpp
-    src/editor/theme.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/instanced_pass.cpp
@@ -299,31 +291,83 @@ set(IRIGE_ENGINE_COMMON_SOURCES
     src/rhi/texture.cpp
     src/runtime/engine_runtime.cpp
     src/scene/picking.cpp
+    src/scene/project_manifest.cpp
     src/scene/scene.cpp
     src/scene/scene_serializer.cpp
     src/scripting/native_script_host.cpp
     src/world/terrain.cpp
 )
 
-add_executable(irige_engine
-    src/main.cpp
-    ${IRIGE_ENGINE_COMMON_SOURCES}
+add_library(irige_runtime_lib STATIC
+    ${IRIGE_RUNTIME_SOURCES}
 )
 
-target_include_directories(irige_engine PRIVATE
+target_include_directories(irige_runtime_lib PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
-target_link_libraries(irige_engine PRIVATE
+target_link_libraries(irige_runtime_lib PUBLIC
     irige_core
     irige_asset_deps
     irige_audio_deps
+    glm::glm
+    OpenGL::GL
+)
+if(NOT WIN32)
+    target_link_libraries(irige_runtime_lib PUBLIC ${CMAKE_DL_LIBS})
+endif()
+
+if(MSVC)
+    target_compile_options(irige_runtime_lib PRIVATE /W4)
+else()
+    target_compile_options(irige_runtime_lib PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# ---------------------------------------------------------------------------
+# Standalone Game Player Executable (`irige_runtime` - Zero Editor UI)
+# ---------------------------------------------------------------------------
+add_executable(irige_runtime
+    src/runtime/runtime_main.cpp
+)
+
+target_link_libraries(irige_runtime PRIVATE
+    irige_runtime_lib
+    glfw
+)
+
+if(MSVC)
+    target_compile_options(irige_runtime PRIVATE /W4)
+else()
+    target_compile_options(irige_runtime PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# ---------------------------------------------------------------------------
+# Editor Executable Target (`irige_engine`)
+# ---------------------------------------------------------------------------
+set(IRIGE_EDITOR_SOURCES
+    src/editor/editor_app.cpp
+    src/editor/game_exporter.cpp
+    src/editor/panels/asset_console_panel.cpp
+    src/editor/panels/inspector_panel.cpp
+    src/editor/panels/scene_tree_panel.cpp
+    src/editor/panels/viewport_panel.cpp
+    src/editor/project_manager.cpp
+    src/editor/scene_file_dialog.cpp
+    src/editor/theme.cpp
+    src/editor/undo_stack.cpp
+)
+
+add_executable(irige_engine
+    src/main.cpp
+    ${IRIGE_EDITOR_SOURCES}
+)
+
+target_link_libraries(irige_engine PRIVATE
+    irige_runtime_lib
     imgui
     imguizmo
     glfw
-    glm::glm
-    OpenGL::GL
 )
 
 if(MSVC)
@@ -383,23 +427,14 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(irige_tests
         tests/irige_stage2_tests.cpp
-        ${IRIGE_ENGINE_COMMON_SOURCES}
-    )
-
-    target_include_directories(irige_tests PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        ${IRIGE_EDITOR_SOURCES}
     )
 
     target_link_libraries(irige_tests PRIVATE
-        irige_core
-        irige_asset_deps
-        irige_audio_deps
+        irige_runtime_lib
         imgui
         imguizmo
         glfw
-        glm::glm
-        OpenGL::GL
     )
 
     if(MSVC)
@@ -439,6 +474,7 @@ if(BUILD_TESTING)
 
     add_dependencies(irige_tests
         irige_engine
+        irige_runtime
         cpp_camera_bob
         rust_day_cycle_script
         irige_bad_abi_fixture
