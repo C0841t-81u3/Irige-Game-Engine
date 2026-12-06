@@ -20,6 +20,7 @@
 #include <imgui.h>
 
 #include "animation/animation_player.hpp"
+#include "assets/asset_streamer.hpp"
 #include "assets/gltf_importer.hpp"
 #include "assets/skeleton.hpp"
 #include "audio/audio_engine.hpp"
@@ -42,6 +43,7 @@
 #include "rhi/render_pipeline.hpp"
 #include "rhi/renderer.hpp"
 #include "rhi/shadow_pass.hpp"
+#include "rhi/texture.hpp"
 #include "runtime/engine_runtime.hpp"
 #include "scene/camera.hpp"
 #include "scene/picking.hpp"
@@ -1056,6 +1058,155 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         bone_buf.shutdown();
     }
 
+    // Stage 11: GPU Texture Compression (BC7/DXT5) + Driver VRAM + Live Mipmap Bias
+    {
+        const auto caps = irige::rhi::probe_texture_compression_caps();
+        std::vector<std::uint8_t> rgba_64(64u * 64u * 4u, 0u);
+        for (std::size_t y = 0u; y < 64u; ++y) {
+            for (std::size_t x = 0u; x < 64u; ++x) {
+                const std::size_t idx = (y * 64u + x) * 4u;
+                rgba_64[idx + 0u] = static_cast<std::uint8_t>((x * 4u) & 0xFFu);
+                rgba_64[idx + 1u] = static_cast<std::uint8_t>((y * 4u) & 0xFFu);
+                rgba_64[idx + 2u] = static_cast<std::uint8_t>(((x ^ y) * 4u) & 0xFFu);
+                rgba_64[idx + 3u] = 255u;
+            }
+        }
+
+        irige::rhi::TextureBudgetConfig uncomp_cfg{};
+        uncomp_cfg.enable_compression = false;
+        uncomp_cfg.quality = irige::rhi::TextureQuality::Ultra;
+
+        irige::rhi::Texture2D tex_uncomp;
+        IRIGE_CHECK(tex_uncomp.create_rgba8(
+            64, 64, rgba_64.data(), true, true,
+            GL_REPEAT, GL_REPEAT, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR,
+            &uncomp_cfg, &caps));
+        IRIGE_CHECK(!tex_uncomp.is_compressed());
+        IRIGE_CHECK(tex_uncomp.mip_levels() == 7);
+        IRIGE_CHECK(tex_uncomp.base_level() == 0);
+        IRIGE_CHECK(tex_uncomp.vram_bytes() == 21844u);
+
+        irige::rhi::TextureBudgetConfig comp_cfg{};
+        comp_cfg.enable_compression = true;
+        comp_cfg.quality = irige::rhi::TextureQuality::Low;
+
+        irige::rhi::Texture2D tex_comp;
+        IRIGE_CHECK(tex_comp.create_rgba8(
+            64, 64, rgba_64.data(), true, true,
+            GL_REPEAT, GL_REPEAT, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR,
+            &comp_cfg, &caps));
+        IRIGE_CHECK(tex_comp.mip_levels() == 7);
+        IRIGE_CHECK(tex_comp.base_level() == 2);
+
+        if (caps.preferred != irige::rhi::TextureCompressionFormat::Uncompressed) {
+            IRIGE_CHECK(tex_comp.is_compressed());
+            IRIGE_CHECK(tex_comp.vram_bytes() > 0u);
+            IRIGE_CHECK(tex_comp.vram_bytes() < tex_uncomp.vram_bytes());
+        }
+
+        GLint gl_base_lvl = -1;
+        irige::rhi::gl::GetTextureLevelParameteriv(
+            tex_comp.handle(), 0, GL_TEXTURE_COMPRESSED, &gl_base_lvl);
+        if (caps.preferred != irige::rhi::TextureCompressionFormat::Uncompressed) {
+            IRIGE_CHECK(gl_base_lvl == 1);
+        }
+
+        // Live mip bias toggle without reloading from disk
+        tex_comp.apply_mip_bias(irige::rhi::mip_bias_for_quality(irige::rhi::TextureQuality::Ultra));
+        IRIGE_CHECK(tex_comp.base_level() == 0);
+        tex_comp.apply_mip_bias(irige::rhi::mip_bias_for_quality(irige::rhi::TextureQuality::Low));
+        IRIGE_CHECK(tex_comp.base_level() == 2);
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+        // Two-phase CPU decode + GPU upload produces valid compressed models
+        irige::assets::CpuMeshModel cpu_pillar;
+        std::string cpu_err;
+        IRIGE_CHECK(irige::assets::GltfImporter::load_cpu_model(
+            project_root / "assets" / "models" / "sample_pillar.glb", cpu_pillar, cpu_err));
+        irige::assets::GpuMeshModel gpu_comp_pillar;
+        irige::assets::GpuMeshModel gpu_uncomp_pillar;
+        IRIGE_CHECK(irige::assets::GltfImporter::upload_cpu_model(
+            cpu_pillar, gpu_comp_pillar, cpu_err, comp_cfg, &caps));
+        IRIGE_CHECK(irige::assets::GltfImporter::upload_cpu_model(
+            cpu_pillar, gpu_uncomp_pillar, cpu_err, uncomp_cfg, &caps));
+        if (caps.preferred != irige::rhi::TextureCompressionFormat::Uncompressed) {
+            IRIGE_CHECK(gpu_comp_pillar.total_vram_bytes < gpu_uncomp_pillar.total_vram_bytes);
+        }
+        gpu_comp_pillar.destroy();
+        gpu_uncomp_pillar.destroy();
+        tex_comp.destroy();
+        tex_uncomp.destroy();
+    }
+
+    // Stage 11: AssetStreamer async worker, deduplication, error handling & zero-alloc idle polling
+    {
+        const fs::path pillar_path = project_root / "assets" / "models" / "sample_pillar.glb";
+        const fs::path char_path = project_root / "assets" / "models" / "sample_character.glb";
+        const fs::path missing_path = project_root / "assets" / "models" / "missing_stream_test.glb";
+        const fs::path corrupt_stream = fs::temp_directory_path(ec) / "irige_stream_corrupt.glb";
+        {
+            std::ofstream ofs(corrupt_stream, std::ios::binary);
+            ofs << "invalid_glb_stream_bytes";
+        }
+
+        irige::assets::AssetStreamer streamer;
+        IRIGE_CHECK(streamer.is_running());
+
+        irige::rhi::TextureBudgetConfig stream_budget{};
+        stream_budget.enable_compression = true;
+        stream_budget.quality = irige::rhi::TextureQuality::Medium;
+
+        // Duplicate requests for the same path deduplicate cleanly
+        IRIGE_CHECK(streamer.request_model(pillar_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.request_model(pillar_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.request_model(pillar_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.total_requests_enqueued() == 1u);
+
+        IRIGE_CHECK(streamer.request_model(char_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.request_model(missing_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.request_model(corrupt_stream.string(), stream_budget));
+        IRIGE_CHECK(streamer.total_requests_enqueued() == 4u);
+
+        // 0 uploads/frame limit performs 0 GPU uploads
+        IRIGE_CHECK(streamer.pump_gpu_uploads(0u) == 0u);
+
+        const std::size_t drained = streamer.flush_pending();
+        IRIGE_CHECK(drained == 2u);
+        IRIGE_CHECK(streamer.pending_count() == 0u);
+        IRIGE_CHECK(streamer.uploaded_count() == 2u);
+        IRIGE_CHECK(streamer.failed_count() == 2u);
+
+        IRIGE_CHECK(streamer.query_status(pillar_path.string()) == irige::assets::StreamStatus::Uploaded);
+        IRIGE_CHECK(streamer.query_status(char_path.string()) == irige::assets::StreamStatus::Uploaded);
+        IRIGE_CHECK(streamer.query_status(missing_path.string()) == irige::assets::StreamStatus::Failed);
+        IRIGE_CHECK(streamer.query_status(corrupt_stream.string()) == irige::assets::StreamStatus::Failed);
+        IRIGE_CHECK(!streamer.query_error(missing_path.string()).empty());
+
+        const auto* up_pillar = streamer.find_uploaded_model(pillar_path.string());
+        const auto* up_char = streamer.find_uploaded_model(char_path.string());
+        IRIGE_CHECK(up_pillar != nullptr && up_pillar->total_triangles == 32u);
+        IRIGE_CHECK(up_char != nullptr && up_char->is_skinned() && up_char->total_triangles == 108u);
+
+        // Requesting an already-uploaded/cached model deduplicates without re-enqueueing
+        IRIGE_CHECK(streamer.request_model(pillar_path.string(), stream_budget));
+        IRIGE_CHECK(streamer.total_requests_enqueued() == 4u);
+        IRIGE_CHECK(streamer.pending_count() == 0u);
+
+        // Polling empty completion queue allocates 0 C++ heap bytes
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int i = 0; i < 20; ++i) {
+            IRIGE_CHECK(streamer.pump_gpu_uploads(1u) == 0u);
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+
+        streamer.shutdown();
+        IRIGE_CHECK(!streamer.is_running());
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+        fs::remove(corrupt_stream, ec);
+    }
+
     inst_pass.shutdown();
     mesh_lib.destroy();
     fbo.destroy();
@@ -1479,6 +1630,66 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
         editor.stop_play_mode();
         IRIGE_CHECK(!editor.audio_engine().is_node_playing(editor.scene().beacon_audio_node_id()));
+
+        // Stage 11: Live mipmap bias updates + background async streaming inside EditorApp
+        IRIGE_CHECK(editor.render_pipeline().total_vram_bytes() > 0u);
+        IRIGE_CHECK(editor.render_pipeline().texture_vram_bytes() > 0u);
+
+        editor.render_pipeline().set_texture_quality(irige::rhi::TextureQuality::Ultra);
+        const auto* pillar_node_vram = editor.scene().find_node(editor.scene().sample_pillar_node_id());
+        IRIGE_CHECK(pillar_node_vram != nullptr);
+        const auto* pillar_gpu_vram = editor.cached_model(pillar_node_vram->model_cache_idx);
+        IRIGE_CHECK(pillar_gpu_vram != nullptr && !pillar_gpu_vram->textures.empty());
+        IRIGE_CHECK(pillar_gpu_vram->textures[0].base_level() == 0);
+
+        editor.render_pipeline().set_texture_quality(irige::rhi::TextureQuality::Low);
+        IRIGE_CHECK(pillar_gpu_vram->textures[0].base_level() == 2);
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+        const fs::path streamed_char_copy = fs::temp_directory_path(ec) / "irige_stage11_streamed_char.glb";
+        IRIGE_CHECK(fs::copy_file(
+            project_root / "assets" / "models" / "sample_character.glb",
+            streamed_char_copy,
+            fs::copy_options::overwrite_existing,
+            ec));
+
+        const auto stream_id = editor.scene().add_node(
+            "StreamedHero", irige::scene::NodeType::MeshInstance, editor.scene().root_id());
+        IRIGE_CHECK(stream_id != irige::scene::kInvalidNodeId);
+        auto* stream_node = editor.scene().find_node(stream_id);
+        IRIGE_CHECK(stream_node != nullptr);
+        IRIGE_CHECK(editor.render_pipeline().request_node_model_async(
+            *stream_node, streamed_char_copy.string(), &editor.runtime()));
+        IRIGE_CHECK(stream_node->model_cache_idx == -1);
+
+        for (int f = 0; f < 60 && editor.render_pipeline().asset_streamer().pending_count() > 0u; ++f) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            editor.tick_and_render(arena, timer);
+        }
+        IRIGE_CHECK(editor.render_pipeline().asset_streamer().pending_count() == 0u);
+        IRIGE_CHECK(stream_node->model_cache_idx >= 0);
+        const auto* streamed_gpu = editor.cached_model(stream_node->model_cache_idx);
+        IRIGE_CHECK(streamed_gpu != nullptr && streamed_gpu->is_skinned());
+        IRIGE_CHECK(editor.runtime().find_animation_player(stream_id) != nullptr);
+
+        // Re-verify 0 C++ and 0 ImGui allocs in Stopped mode with Profiler/VRAM tab open after streaming
+        for (int i = 0; i < 6; ++i) {
+            editor.tick_and_render(arena, timer);
+        }
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_imgui_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int i = 0; i < 6; ++i) {
+            editor.tick_and_render(arena, timer);
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+        IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
+
+        IRIGE_CHECK(editor.scene().remove_node(stream_id));
+        editor.runtime().sync_all_animations(false);
+        editor.runtime().sync_physics_colliders();
+        fs::remove(streamed_char_copy, ec);
     }
 
     // Stage 10: EditorApp Undo/Redo (zero heap allocs, Play isolation, clear on New Scene)
@@ -1551,7 +1762,11 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         pdesc.project_root = project_root;
         pdesc.engine_root = project_root;
         pdesc.use_offscreen_fbo = false;
+        pdesc.initial_shadow_res = irige::rhi::shadow_resolution_for_preset(irige::rhi::QualityPreset::Low);
+        pdesc.texture_budget = irige::rhi::make_texture_budget_for_preset(irige::rhi::QualityPreset::Low);
         IRIGE_CHECK(standalone_pipe->init(pdesc));
+        IRIGE_CHECK(standalone_pipe->shadow_pass().resolution() == 1024);
+        IRIGE_CHECK(standalone_pipe->texture_budget().quality == irige::rhi::TextureQuality::Low);
         IRIGE_CHECK(standalone_pipe->renderer() != nullptr);
         IRIGE_CHECK(!standalone_pipe->viewport_framebuffer().is_valid());
 
@@ -1585,6 +1800,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
             pipe_profiler.begin_frame();
             arena.reset();
             standalone_rt->step(timer, ctrl, &pipe_profiler);
+            (void)standalone_pipe->pump_streaming_uploads(standalone_rt.get(), 1u);
             bb_stats = standalone_pipe->render_backbuffer(*standalone_rt, arena, 320, 240, &pipe_profiler);
             pipe_profiler.end_frame();
         }
@@ -2630,6 +2846,24 @@ int test_game_exporter_and_standalone_runtime(
     const int exit_code = std::system(cmd.c_str());
     IRIGE_CHECK(exit_code == 0);
 
+#if defined(_WIN32)
+    const std::string low_cmd =
+        "cd /d \"" + export_dir.string() + "\" && \"" + res.runtime_binary.string() +
+        "\" --quality low --max-frames 3 --null-audio";
+    const std::string ultra_cmd =
+        "cd /d \"" + export_dir.string() + "\" && \"" + res.runtime_binary.string() +
+        "\" --quality ultra --max-frames 3 --null-audio";
+#else
+    const std::string low_cmd =
+        "cd \"" + export_dir.string() + "\" && \"./" + res.runtime_binary.filename().string() +
+        "\" --quality low --max-frames 3 --null-audio";
+    const std::string ultra_cmd =
+        "cd \"" + export_dir.string() + "\" && \"./" + res.runtime_binary.filename().string() +
+        "\" --quality ultra --max-frames 3 --null-audio";
+#endif
+    IRIGE_CHECK(std::system(low_cmd.c_str()) == 0);
+    IRIGE_CHECK(std::system(ultra_cmd.c_str()) == 0);
+
     // Invalid empty destination fails cleanly
     irige::editor::ExportRequest bad_req = req;
     bad_req.output_dir.clear();
@@ -2639,6 +2873,71 @@ int test_game_exporter_and_standalone_runtime(
 
     fs::remove_all(export_dir, ec);
     std::cout << "[PASS] test_game_exporter_and_standalone_runtime\n";
+    return 0;
+}
+
+int test_two_phase_gltf_cpu_decode(const std::filesystem::path& project_root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    irige::assets::CpuMeshModel pillar_cpu;
+    irige::assets::CpuMeshModel char_cpu;
+    std::string pillar_err;
+    std::string char_err;
+    bool pillar_ok = false;
+    bool char_ok = false;
+
+    // Run Phase 1 CPU decode strictly on a non-GL background thread
+    std::thread worker([&]() {
+        pillar_ok = irige::assets::GltfImporter::load_cpu_model(
+            project_root / "assets" / "models" / "sample_pillar.glb", pillar_cpu, pillar_err);
+        char_ok = irige::assets::GltfImporter::load_cpu_model(
+            project_root / "assets" / "models" / "sample_character.glb", char_cpu, char_err);
+    });
+    worker.join();
+
+    IRIGE_CHECK(pillar_ok);
+    IRIGE_CHECK(pillar_cpu.is_valid());
+    IRIGE_CHECK(!pillar_cpu.has_skin);
+    IRIGE_CHECK(pillar_cpu.total_triangles == 32u);
+    IRIGE_CHECK(pillar_cpu.textures.size() == 3u);
+    IRIGE_CHECK(pillar_cpu.textures[0].width == 64 && pillar_cpu.textures[0].height == 64);
+    IRIGE_CHECK(pillar_cpu.textures[0].rgba_pixels.size() == 64u * 64u * 4u);
+
+    IRIGE_CHECK(char_ok);
+    IRIGE_CHECK(char_cpu.is_valid());
+    IRIGE_CHECK(char_cpu.is_skinned());
+    IRIGE_CHECK(char_cpu.total_triangles == 108u);
+    IRIGE_CHECK(char_cpu.skeleton.bone_count() == 8u);
+    IRIGE_CHECK(char_cpu.skeleton.clips.size() == 2u);
+    IRIGE_CHECK(char_cpu.textures.size() == 1u);
+
+    // Optional max-dimension downscale according to texture budget
+    irige::assets::CpuMeshModel downscaled_cpu;
+    std::string ds_err;
+    IRIGE_CHECK(irige::assets::GltfImporter::load_cpu_model(
+        project_root / "assets" / "models" / "sample_pillar.glb", downscaled_cpu, ds_err, 16));
+    IRIGE_CHECK(downscaled_cpu.textures.size() == 3u);
+    for (const auto& tex : downscaled_cpu.textures) {
+        IRIGE_CHECK(tex.width == 16 && tex.height == 16);
+        IRIGE_CHECK(tex.rgba_pixels.size() == 16u * 16u * 4u);
+    }
+
+    // Missing / corrupt failure handling
+    irige::assets::CpuMeshModel bad_cpu;
+    IRIGE_CHECK(!irige::assets::GltfImporter::load_cpu_model(
+        project_root / "assets" / "models" / "nonexistent_cpu_test.glb", bad_cpu, ds_err));
+    IRIGE_CHECK(!ds_err.empty());
+
+    const fs::path corrupt_cpu = fs::temp_directory_path(ec) / "irige_cpu_corrupt.glb";
+    {
+        std::ofstream ofs(corrupt_cpu, std::ios::binary);
+        ofs << "corrupt_glb_data";
+    }
+    IRIGE_CHECK(!irige::assets::GltfImporter::load_cpu_model(corrupt_cpu, bad_cpu, ds_err));
+    fs::remove(corrupt_cpu, ec);
+
+    std::cout << "[PASS] test_two_phase_gltf_cpu_decode\n";
     return 0;
 }
 
@@ -2667,10 +2966,11 @@ int main(int argc, char** argv) {
     if (test_physics_spatial_hash_and_character() != 0) return 1;
     if (test_audio_engine_null_backend(project_root) != 0) return 1;
     if (test_skeletal_animation_cpu(project_root) != 0) return 1;
+    if (test_two_phase_gltf_cpu_decode(project_root) != 0) return 1;
     if (test_engine_runtime_headless(exe_dir, project_root) != 0) return 1;
     if (test_game_exporter_and_standalone_runtime(exe_dir, project_root) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 10 TESTS PASSED\n";
+    std::cout << "ALL STAGE 11 TESTS PASSED\n";
     return 0;
 }
