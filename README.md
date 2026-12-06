@@ -137,6 +137,18 @@ Irige combines three layers where each language plays to its strengths:
 - **Zero-Allocation Undo/Redo Stack (`src/editor/undo_stack.*`, `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`)**:
   - Fixed-capacity `64`-entry circular `UndoStack` backed by pre-allocated `SceneSnapshot` entries (`0` heap allocations on push/undo/redo), coalescing continuous `ImGuizmo` and Inspector slider/drag/text edits cleanly, restoring transforms, node additions/removals, materials, terrain, swarm, audio, animation, and scripts, and clearing cleanly across scene/project switches.
 
+### Stage 11 Async Background Asset Streaming & GPU Texture Compression
+- **Two-Phase glTF Importer & Persistent OOP `AssetStreamer` (`src/assets/gltf_importer.*`, `src/assets/asset_streamer.*`)**:
+  - Split glTF/GLB loading into pure CPU decoding (`GltfImporter::load_cpu_model` on any non-GL thread with optional box-filter max-dimension downscaling) and main-thread OpenGL 4.5 DSA uploading (`GltfImporter::upload_cpu_model`).
+  - `AssetStreamer` owns a persistent worker `std::thread` and fixed-capacity `64`-entry circular queues (`request_model` deduplication, throttled `pump_gpu_uploads(max_uploads_per_frame)` with `0` heap allocations when idle, deterministic `flush_pending()`, and clean destructor shutdown).
+- **GPU Texture Compression & Mipmap VRAM Budget (`src/rhi/gl_loader.*`, `src/rhi/texture.*`)**:
+  - Extended `gl_loader` with core extension probing (`glGetStringi`, `GL_NUM_EXTENSIONS`, `glGetTextureLevelParameteriv`) and compressed texture formats, probing `TextureCompressionCaps` once at RHI init (`BC7 / BPTC` -> `DXT5 / S3TC` -> `GL_SRGB8_ALPHA8` / `GL_RGBA8`).
+  - Added `TextureBudgetConfig` (`enable_compression`, `TextureQuality` = `Low / Medium / High / Ultra`, `vram_budget_mb`), driver-backed `Texture2D::vram_bytes()` reporting, and zero-allocation live `apply_mip_bias` (`GL_TEXTURE_BASE_LEVEL` / `GL_TEXTURE_MAX_LEVEL`) updates without reloading from disk.
+- **Pipeline, Runtime & Profiler Integration (`src/rhi/render_pipeline.*`, `src/runtime/runtime_main.cpp`, `src/editor/panels/`)**:
+  - Background asset streaming inside the editor shows `[Streaming]` status until ready, then seamlessly swaps in PBR/skinned meshes and syncs `EngineRuntime` physics colliders and skeletons.
+  - Wired `irige_runtime --quality low|medium|high|ultra` to configure `TextureBudgetConfig` and directional shadow resolution automatically.
+  - Added a zero-allocation **VRAM & Streaming** section in `AssetConsolePanel` (**Profiler** tab) with a live `VRAM Used / Budget (MB)` constant-vertex bar, active compression format + `GPU Compression` toggle, `Texture Quality (Mip Bias)` selector, and live `Pending / Uploaded / Cached Models` counters.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -213,8 +225,8 @@ Optional flags:
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 11:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and skeletal animation layers/IK.
-- **Stage 12:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 12:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and skeletal animation layers/IK.
+- **Stage 13:** Vulkan RHI backend drop-in and multi-threaded render command recording.
 
 ## License
 MIT — see [LICENSE](LICENSE).
