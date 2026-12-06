@@ -247,10 +247,12 @@ bool ProjectManager::create_project(
     fs::create_directories(project_dir / "scripts", ec);
 
     // Copy sample glTF and audio assets when available so new projects are immediately runnable
-    const fs::path src_pillar = template_assets_dir / "models" / "sample_pillar.glb";
-    const fs::path dst_pillar = project_dir / "assets" / "models" / "sample_pillar.glb";
-    if (fs::exists(src_pillar, ec)) {
-        fs::copy_file(src_pillar, dst_pillar, fs::copy_options::overwrite_existing, ec);
+    for (const char* model_file : {"sample_pillar.glb", "sample_character.glb"}) {
+        const fs::path src_model = template_assets_dir / "models" / model_file;
+        const fs::path dst_model = project_dir / "assets" / "models" / model_file;
+        if (fs::exists(src_model, ec)) {
+            fs::copy_file(src_model, dst_model, fs::copy_options::overwrite_existing, ec);
+        }
     }
     for (const char* audio_file : {"ambient_pad.wav", "beacon_chime.wav"}) {
         const fs::path src_audio = template_assets_dir / "audio" / audio_file;

@@ -91,6 +91,7 @@ struct EditorContext {
         const bool ok = pipeline->assign_node_model(node, raw_path);
         if (runtime) {
             runtime->mark_colliders_dirty();
+            runtime->sync_node_animation(node);
         }
         return ok;
     }

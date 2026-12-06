@@ -47,6 +47,7 @@ ImVec4 profiler_bar_color(core::ProfilePass pass) noexcept {
     switch (pass) {
         case core::ProfilePass::EcsStep:     return ImVec4(0.28f, 0.72f, 0.46f, 0.92f);
         case core::ProfilePass::Physics:     return ImVec4(0.27f, 0.58f, 0.85f, 0.92f);
+        case core::ProfilePass::Animation:   return ImVec4(0.92f, 0.72f, 0.28f, 0.92f);
         case core::ProfilePass::Audio:       return ImVec4(0.84f, 0.48f, 0.78f, 0.92f);
         case core::ProfilePass::CullAndPack: return ImVec4(0.55f, 0.48f, 0.84f, 0.92f);
         case core::ProfilePass::ShadowPass:  return ImVec4(0.85f, 0.63f, 0.25f, 0.92f);
@@ -145,7 +146,8 @@ void AssetConsolePanel::spawn_or_assign_model(EditorContext& ctx, std::string_vi
     }
     auto& scene = ctx.runtime->scene();
     if (scene::SceneNode* sel = scene.find_node(ctx.selected_node_id);
-        sel && sel->type == scene::NodeType::MeshInstance) {
+        sel && (sel->type == scene::NodeType::MeshInstance ||
+                sel->type == scene::NodeType::CharacterBody3D)) {
         if (ctx.assign_node_model(*sel, raw_path)) {
             ctx.mark_scene_dirty();
         }
@@ -493,9 +495,10 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
     }
     ImGui::Separator();
 
-    constexpr std::array<core::ProfilePass, 8> kDisplayOrder{
+    constexpr std::array<core::ProfilePass, 9> kDisplayOrder{
         core::ProfilePass::EcsStep,
         core::ProfilePass::Physics,
+        core::ProfilePass::Animation,
         core::ProfilePass::Audio,
         core::ProfilePass::CullAndPack,
         core::ProfilePass::ShadowPass,

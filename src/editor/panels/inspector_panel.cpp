@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
 #include <cstdint>
 #include <imgui.h>
 #include <glm/glm.hpp>
 
+#include "animation/animation_player.hpp"
+#include "assets/skeleton.hpp"
 #include "editor/theme.hpp"
 #include "irige/c_api.h"
 
@@ -22,6 +25,51 @@ ImVec4 status_color(scripting::ScriptStatus status) noexcept {
         case scripting::ScriptStatus::Error:    return theme::kErrorRed;
     }
     return theme::kTextMuted;
+}
+
+const assets::GpuMeshModel* draw_model_assignment_controls(
+    EditorContext& ctx,
+    scene::SceneNode& node,
+    const char* hint,
+    const char* empty_msg,
+    const ImVec4& empty_col) {
+    const bool enter_model = ImGui::InputTextWithHint(
+        "Model Path",
+        hint,
+        node.asset_path,
+        sizeof(node.asset_path),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (enter_model || ImGui::Button("Load / Apply Model")) {
+        if (ctx.assign_node_model(node, node.asset_path)) {
+            ctx.mark_scene_dirty();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Model")) {
+        ctx.assign_node_model(node, "");
+        ctx.mark_scene_dirty();
+    }
+
+    const assets::GpuMeshModel* model =
+        ctx.pipeline ? ctx.pipeline->cached_model(node.model_cache_idx) : nullptr;
+    if (!model) {
+        ImGui::TextColored(empty_col, "%s", empty_msg);
+    }
+    return model;
+}
+
+void draw_model_metrics(const assets::GpuMeshModel* model) {
+    if (!model) {
+        return;
+    }
+    ImGui::TextColored(
+        theme::kTextMuted,
+        "Prims: %zu  |  Tris: %u  |  Textures: %zu  |  VRAM: %.2f MB",
+        model->primitives.size(),
+        model->total_triangles,
+        model->textures.size(),
+        static_cast<double>(model->total_vram_bytes) / (1024.0 * 1024.0));
 }
 
 }  // namespace
@@ -224,23 +272,12 @@ void InspectorPanel::draw_mesh_section(EditorContext& ctx, scene::SceneNode& nod
     if (!ImGui::CollapsingHeader("Mesh Instance (glTF 2.0 / PBR)", ImGuiTreeNodeFlags_DefaultOpen)) {
         return;
     }
-    const bool enter_model = ImGui::InputTextWithHint(
-        "Model Path",
+    const assets::GpuMeshModel* model = draw_model_assignment_controls(
+        ctx,
+        node,
         "assets/models/sample_pillar.glb",
-        node.asset_path,
-        sizeof(node.asset_path),
-        ImGuiInputTextFlags_EnterReturnsTrue);
-
-    if (enter_model || ImGui::Button("Load / Apply Model")) {
-        if (ctx.assign_node_model(node, node.asset_path)) {
-            ctx.mark_scene_dirty();
-        }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Clear Model")) {
-        ctx.assign_node_model(node, "");
-        ctx.mark_scene_dirty();
-    }
+        "No valid glTF model loaded.",
+        theme::kWarnAmber);
 
     bool mat_changed = false;
     mat_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
@@ -250,19 +287,7 @@ void InspectorPanel::draw_mesh_section(EditorContext& ctx, scene::SceneNode& nod
     if (mat_changed) {
         ctx.mark_scene_dirty();
     }
-
-    if (const assets::GpuMeshModel* model =
-            ctx.pipeline ? ctx.pipeline->cached_model(node.model_cache_idx) : nullptr) {
-        ImGui::TextColored(
-            theme::kTextMuted,
-            "Prims: %zu  |  Tris: %u  |  Textures: %zu  |  VRAM: %.2f MB",
-            model->primitives.size(),
-            model->total_triangles,
-            model->textures.size(),
-            static_cast<double>(model->total_vram_bytes) / (1024.0 * 1024.0));
-    } else {
-        ImGui::TextColored(theme::kWarnAmber, "No valid glTF model loaded.");
-    }
+    draw_model_metrics(model);
 }
 
 void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode& node) {
@@ -317,13 +342,113 @@ void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode
     }
 
     if (ImGui::CollapsingHeader("Character Appearance", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const assets::GpuMeshModel* model = draw_model_assignment_controls(
+            ctx,
+            node,
+            "assets/models/sample_character.glb",
+            "Using fallback procedural capsule mesh.",
+            theme::kTextMuted);
+
         bool app_changed = false;
         app_changed |= ImGui::ColorEdit3("Albedo Tint", &node.albedo_tint.x);
+        if (model) {
+            app_changed |= ImGui::SliderFloat("Metallic Scale", &node.metallic_scale, 0.0f, 2.0f, "%.2f");
+        }
+        app_changed |= ImGui::SliderFloat("Roughness Scale", &node.roughness_scale, 0.05f, 2.0f, "%.2f");
         app_changed |= ImGui::Checkbox("Cast Shadows", &node.cast_shadows);
         if (app_changed) {
             ctx.mark_scene_dirty();
         }
+        draw_model_metrics(model);
     }
+}
+
+void InspectorPanel::draw_animation_section(
+    EditorContext& ctx,
+    scene::SceneNode& node,
+    const assets::Skeleton& skeleton) {
+    if (!ImGui::CollapsingHeader("AnimationPlayer (Skeletal)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+
+    ImGui::TextColored(
+        theme::kTextMuted,
+        "Bones: %zu  |  Clips: %zu",
+        skeleton.bone_count(),
+        skeleton.clips.size());
+
+    if (skeleton.clips.empty()) {
+        ImGui::TextColored(theme::kWarnAmber, "Rigged skeleton loaded (no animation clips).");
+        return;
+    }
+
+    auto clip_getter = [](void* data, int idx) -> const char* {
+        const auto* sk = static_cast<const assets::Skeleton*>(data);
+        if (!sk || idx < 0 || static_cast<std::size_t>(idx) >= sk->clips.size()) {
+            return "<invalid>";
+        }
+        const char* clip_name = sk->clips[static_cast<std::size_t>(idx)].name;
+        return (clip_name[0] != '\0') ? clip_name : "<unnamed clip>";
+    };
+
+    int selected_clip = std::clamp(
+        node.animation.clip_index,
+        0,
+        static_cast<int>(skeleton.clips.size()) - 1);
+    if (ImGui::Combo(
+            "Animation Clip",
+            &selected_clip,
+            clip_getter,
+            const_cast<void*>(static_cast<const void*>(&skeleton)),
+            static_cast<int>(skeleton.clips.size()))) {
+        ctx.runtime->play_node_animation(node.id, selected_clip, node.animation.crossfade_duration);
+        ctx.mark_scene_dirty();
+    }
+
+    if (ImGui::Button(node.animation.playing ? "Pause##AnimPlay" : "Play##AnimPlay")) {
+        node.animation.playing = !node.animation.playing;
+        ctx.runtime->sync_node_animation(node);
+        ctx.mark_scene_dirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Loop##AnimLoop", &node.animation.looping)) {
+        ctx.runtime->sync_node_animation(node);
+        ctx.mark_scene_dirty();
+    }
+
+    if (ImGui::SliderFloat("Speed", &node.animation.playback_speed, 0.1f, 3.0f, "%.2fx")) {
+        ctx.runtime->sync_node_animation(node);
+        ctx.mark_scene_dirty();
+    }
+    if (ImGui::SliderFloat("Crossfade", &node.animation.crossfade_duration, 0.0f, 1.0f, "%.2f s")) {
+        ctx.mark_scene_dirty();
+    }
+
+    const animation::AnimationPlayer* ap = ctx.runtime->find_animation_player(node.id);
+    const float clip_dur = std::max(
+        0.01f,
+        skeleton.clips[static_cast<std::size_t>(selected_clip)].duration);
+    float anim_time = ap ? std::clamp(ap->current_time(), 0.0f, clip_dur) : 0.0f;
+    if (ImGui::SliderFloat("Timeline", &anim_time, 0.0f, clip_dur, "%.2f s")) {
+        ctx.runtime->set_node_animation_time(node.id, anim_time);
+    }
+    ImGui::SameLine();
+    ImGui::TextColored(theme::kTextMuted, "/ %.2fs", clip_dur);
+
+    const bool has_blend = (ap && ap->is_blending());
+    const int from_clip = has_blend ? ap->previous_clip() : selected_clip;
+    const int to_clip = ap ? ap->current_clip() : selected_clip;
+    const float blend_pct = has_blend ? (ap->blend_alpha() * 100.0f) : 100.0f;
+    const char* anim_state = has_blend
+        ? "Crossfade"
+        : (node.animation.playing ? "Playing  " : "Paused   ");
+    ImGui::TextColored(
+        has_blend ? theme::kAccentBlueHover : theme::kTextMuted,
+        "State: %s (%d -> %d, %3.0f%%)",
+        anim_state,
+        from_clip,
+        to_clip,
+        static_cast<double>(blend_pct));
 }
 
 void InspectorPanel::draw_audio_section(EditorContext& ctx, scene::SceneNode& node) {
@@ -510,6 +635,13 @@ void InspectorPanel::draw(EditorContext& ctx) {
     }
     if (node->type == scene::NodeType::CharacterBody3D) {
         draw_character_section(ctx, *node);
+    }
+    if (node->type == scene::NodeType::MeshInstance ||
+        node->type == scene::NodeType::CharacterBody3D) {
+        if (const assets::Skeleton* skel = ctx.runtime->lookup_node_skeleton(*node);
+            skel && !skel->empty()) {
+            draw_animation_section(ctx, *node, *skel);
+        }
     }
     if (node->type == scene::NodeType::AudioSource3D) {
         draw_audio_section(ctx, *node);

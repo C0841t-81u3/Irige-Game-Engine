@@ -210,7 +210,7 @@ bool EditorApp::init(
         std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
         log_message(IRIGE_LOG_INFO, buf);
     }
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 8 workspace ready (3D Spatial Audio + Profiler + Ring SSBO + Parallel ECS).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 9 workspace ready (Skeletal Animation + GPU Skinning + 3D Audio + Ring SSBO + Parallel ECS).");
     return true;
 }
 
