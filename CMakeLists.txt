@@ -277,6 +277,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(IRIGE_ENGINE_COMMON_SOURCES
     src/assets/gltf_importer.cpp
+    src/audio/audio_engine.cpp
     src/editor/editor_app.cpp
     src/editor/panels/asset_console_panel.cpp
     src/editor/panels/inspector_panel.cpp
