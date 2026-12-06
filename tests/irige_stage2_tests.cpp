@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <new>
 #include <string>
 #include <thread>
@@ -19,6 +20,7 @@
 
 #include "assets/gltf_importer.hpp"
 #include "core/arena.hpp"
+#include "core/profiler.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
 #include "editor/editor_app.hpp"
@@ -30,8 +32,10 @@
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
 #include "rhi/mesh_pass.hpp"
+#include "rhi/render_pipeline.hpp"
 #include "rhi/renderer.hpp"
 #include "rhi/shadow_pass.hpp"
+#include "runtime/engine_runtime.hpp"
 #include "scene/camera.hpp"
 #include "scene/picking.hpp"
 #include "scene/scene.hpp"
@@ -773,6 +777,55 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     const glm::ivec3 inst_center_px = pixel_at(128, 128);
     IRIGE_CHECK(inst_center_px != inst_sky_px);
 
+    // Stage 7: Triple-buffered Ring SSBO + Ring Indirect Command Buffer non-overlapping multi-batch checks
+    {
+        inst_pass.begin_frame();
+        const std::size_t frame_a = inst_pass.ring_frame();
+        const std::size_t align = inst_pass.ssbo_offset_alignment();
+        IRIGE_CHECK(align >= 256u);
+
+        const std::size_t cmds0 = inst_pass.upload_batch(mesh_lib, direct_instances, direct_buckets, direct_cmds);
+        const std::size_t off0 = inst_pass.current_ssbo_offset();
+        const std::size_t ind0 = inst_pass.current_indirect_offset();
+        IRIGE_CHECK(cmds0 == 3u);
+        IRIGE_CHECK(off0 % align == 0u);
+
+        // Simulate 4 back-to-back batches inside one frame (Shadow Swarm -> Shadow Player -> Color Swarm -> Color Player)
+        const std::size_t cmds1 = inst_pass.upload_batch(mesh_lib, direct_instances, direct_buckets, direct_cmds);
+        const std::size_t off1 = inst_pass.current_ssbo_offset();
+        const std::size_t ind1 = inst_pass.current_indirect_offset();
+        IRIGE_CHECK(cmds1 == 3u && off1 > off0 && (off1 % align == 0u) && ind1 > ind0);
+
+        const std::size_t cmds2 = inst_pass.upload_batch(mesh_lib, direct_instances, direct_buckets, direct_cmds);
+        const std::size_t off2 = inst_pass.current_ssbo_offset();
+        const std::size_t ind2 = inst_pass.current_indirect_offset();
+        IRIGE_CHECK(cmds2 == 3u && off2 > off1 && (off2 % align == 0u) && ind2 > ind1);
+
+        const std::size_t cmds3 = inst_pass.upload_batch(mesh_lib, direct_instances, direct_buckets, direct_cmds);
+        const std::size_t off3 = inst_pass.current_ssbo_offset();
+        const std::size_t ind3 = inst_pass.current_indirect_offset();
+        IRIGE_CHECK(cmds3 == 3u && off3 > off2 && (off3 % align == 0u) && ind3 > ind2);
+
+        fbo.bind();
+        renderer->resize(256, 256);
+        renderer->begin_frame();
+        const std::uint32_t ring_draw = inst_pass.render(inst_frame, mesh_lib, direct_instances, direct_buckets, direct_cmds);
+        IRIGE_CHECK(ring_draw == 1u);
+        IRIGE_CHECK(inst_pass.current_ssbo_offset() > off3);
+        fbo.unbind();
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+        // Advance 3 frames to verify full ring cycle wraps cleanly back to frame_a
+        inst_pass.begin_frame();
+        const std::size_t frame_b = inst_pass.ring_frame();
+        IRIGE_CHECK(frame_b != frame_a);
+        inst_pass.begin_frame();
+        const std::size_t frame_c = inst_pass.ring_frame();
+        IRIGE_CHECK(frame_c != frame_a && frame_c != frame_b);
+        inst_pass.begin_frame();
+        IRIGE_CHECK(inst_pass.ring_frame() == frame_a);
+    }
+
     // Stage 4: glTF / .glb PBR importer (valid asset + missing/corrupt error handling)
     irige::assets::GpuMeshModel sample_model;
     std::string import_err;
@@ -1241,8 +1294,90 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
     }
     fs::remove(test_history_file, ec);
 
+    // Stage 7: Profiler tab active zero-alloc verification (Stopped + Playing)
+    {
+        editor.new_scene();
+        editor.select_bottom_tab(irige::editor::BottomTab::Profiler);
+        for (int i = 0; i < 10; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(18));
+            editor.tick_and_render(arena, timer);
+        }
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::TotalFrame).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::ShadowPass).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::ColorPass).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::EditorUi).smoothed_ms > 0.0);
+
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_imgui_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int i = 0; i < 6; ++i) {
+            editor.tick_and_render(arena, timer);
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+        IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
+
+        editor.enter_play_mode();
+        editor.set_character_test_input(1.0f, 0.0f, false, false);
+        for (int i = 0; i < 10; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(18));
+            editor.tick_and_render(arena, timer);
+        }
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::EcsStep).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::Physics).smoothed_ms > 0.0);
+
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_imgui_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int i = 0; i < 6; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(18));
+            editor.tick_and_render(arena, timer);
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+        IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
+        editor.stop_play_mode();
+    }
+
     IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
     editor.shutdown();
+
+    // Stage 7: Standalone RenderPipeline + EngineRuntime integration test (no EditorApp/ImGui)
+    {
+        irige::rhi::RenderPipeline standalone_pipe;
+        irige::rhi::RenderPipelineInitDesc pdesc{};
+        pdesc.proc_loader = glfwGetProcAddress;
+        pdesc.exe_dir = exe_dir;
+        pdesc.project_root = project_root;
+        pdesc.engine_root = project_root;
+        pdesc.initial_viewport_w = 320;
+        pdesc.initial_viewport_h = 240;
+        IRIGE_CHECK(standalone_pipe.init(pdesc));
+        IRIGE_CHECK(standalone_pipe.renderer() != nullptr);
+
+        irige::runtime::EngineRuntime standalone_rt;
+        irige::runtime::RuntimeHooks hooks{};
+        standalone_pipe.fill_runtime_hooks(hooks);
+        IRIGE_CHECK(standalone_rt.init(
+            exe_dir, project_root, project_root, irige::rhi::QualityPreset::Low, hooks));
+        standalone_rt.setup_starter_scene();
+
+        irige::core::FrameProfiler pipe_profiler;
+        pipe_profiler.begin_frame();
+        arena.reset();
+        const auto stats = standalone_pipe.render_frame(standalone_rt, arena, &pipe_profiler);
+        pipe_profiler.end_frame();
+
+        IRIGE_CHECK(stats.draw_calls == 8u);
+        IRIGE_CHECK(stats.total_entities == 10000u);
+        IRIGE_CHECK(stats.visible_entities > 0u);
+        IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ShadowPass).raw_ms > 0.0);
+        IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ColorPass).raw_ms > 0.0);
+        IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
+
+        standalone_rt.shutdown();
+        standalone_pipe.shutdown();
+    }
 
     renderer.reset();
     glfwDestroyWindow(window);
@@ -1643,8 +1778,156 @@ int test_physics_spatial_hash_and_character() {
         tparams.world_size, tparams.max_height, tparams.seed, tparams.octaves);
     IRIGE_CHECK(clamped_arm > 1.5f && clamped_arm < 2.6f);
 
+    // 6. Verify cached L2 heightmap sync in physics world preserves zero-alloc & accuracy
+    irige_physics_sync_heightmap(world, tparams.world_size, tparams.max_height, tparams.seed, tparams.octaves);
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 30; ++i) {
+        irige_physics_step_character(world, &in, &ch);
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    const float cached_arm = irige_physics_raycast_spring_arm(
+        world, ray_origin, ray_dir, 10.0f, 0.25f,
+        tparams.world_size, tparams.max_height, tparams.seed, tparams.octaves);
+    IRIGE_CHECK(cached_arm > 1.5f && cached_arm < 2.6f);
+
     irige_physics_destroy(world);
     std::cout << "[PASS] test_physics_spatial_hash_and_character\n";
+    return 0;
+}
+
+int test_frame_profiler_and_heightmap_ffi() {
+    irige::core::FrameProfiler profiler;
+    IRIGE_CHECK(profiler.frame_count() == 0);
+
+    // Zero allocations during profiling begin/scope/end cycles
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int f = 0; f < 5; ++f) {
+        profiler.begin_frame();
+        {
+            irige::core::ScopedProfilePass ecs_scope(&profiler, irige::core::ProfilePass::EcsStep);
+            profiler.add_sample(irige::core::ProfilePass::CullAndPack, 0.25);
+            profiler.add_sample(irige::core::ProfilePass::CullAndPack, 0.35);
+            profiler.add_sample(irige::core::ProfilePass::ShadowPass, 1.5);
+            profiler.add_sample(irige::core::ProfilePass::ColorPass, 2.2);
+            profiler.add_sample(irige::core::ProfilePass::ColorPass, -5.0);  // Ignored
+            profiler.add_sample(irige::core::ProfilePass::Physics, std::numeric_limits<double>::quiet_NaN());  // Ignored
+        }
+        profiler.end_frame();
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(profiler.frame_count() == 5u);
+    IRIGE_CHECK(std::abs(profiler.stats(irige::core::ProfilePass::CullAndPack).raw_ms - 0.60) < 1e-6);
+    IRIGE_CHECK(std::abs(profiler.stats(irige::core::ProfilePass::ShadowPass).smoothed_ms - 1.5) < 1e-6);
+    IRIGE_CHECK(std::abs(profiler.stats(irige::core::ProfilePass::ColorPass).peak_ms - 2.2) < 1e-6);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Physics).raw_ms == 0.0);
+
+    profiler.reset();
+    IRIGE_CHECK(profiler.frame_count() == 0u);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::ShadowPass).peak_ms == 0.0);
+
+    // Heightmap sync C11 ABI checks (null safety + zero C++ allocs)
+    irige_ecs_sync_heightmap(nullptr, 360.0f, 48.0f, 1337u, 4u);
+    irige_physics_sync_heightmap(nullptr, 360.0f, 48.0f, 1337u, 4u);
+
+    IrigeEcsWorld* ecs = irige_ecs_create(64u);
+    IrigePhysicsWorld* phys = irige_physics_create(16u);
+    IRIGE_CHECK(ecs != nullptr && phys != nullptr);
+    irige_ecs_spawn_grid(ecs, 32u, 360.0f, 48.0f, 1337u, 4u, 7u);
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    irige_ecs_sync_heightmap(ecs, 360.0f, 48.0f, 1337u, 4u);
+    irige_physics_sync_heightmap(phys, 360.0f, 48.0f, 1337u, 4u);
+    irige_ecs_step(ecs, 1.0f / 60.0f, 150.0f, 1.0f, 360.0f, 48.0f, 1337u);
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+
+    irige_physics_destroy(phys);
+    irige_ecs_destroy(ecs);
+    std::cout << "[PASS] test_frame_profiler_and_heightmap_ffi\n";
+    return 0;
+}
+
+int test_engine_runtime_headless(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root) {
+    irige::runtime::EngineRuntime rt;
+    irige::editor::ConsoleLog console;
+    irige::runtime::RuntimeHooks hooks{};
+    hooks.user_data = &console;
+    hooks.log = [](void* user, IrigeLogLevel level, const char* msg) noexcept {
+        if (auto* log = static_cast<irige::editor::ConsoleLog*>(user); log && msg) {
+            log->push(level, 0.0, msg, false);
+        }
+    };
+    IRIGE_CHECK(rt.init(exe_dir, project_root, project_root, irige::rhi::QualityPreset::Low, hooks));
+    rt.setup_starter_scene();
+    IRIGE_CHECK(irige_ecs_count(rt.ecs_world()) == 10000u);
+    IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Stopped);
+
+    const glm::vec3 player_before = rt.scene().find_node(rt.scene().player_node_id())->transform.position;
+    const float sun_before = rt.scene().sun().azimuth_rad;
+
+    irige::core::FrameTimer timer(1.0 / 60.0);
+    irige::core::FrameProfiler profiler;
+    irige::runtime::RuntimeControlInput ctrl{};
+
+    // Stopped steady-state step: zero C++ allocations
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 4; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        timer.tick();
+        profiler.begin_frame();
+        rt.step(timer, ctrl, &profiler);
+        profiler.end_frame();
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+
+    // Enter Play mode headless, sprint forward, verify physics + ECS + scripts + profiler + zero allocs
+    rt.enter_play_mode();
+    IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Playing);
+    IRIGE_CHECK(rt.is_follow_camera_active());
+    rt.set_character_test_input(1.0f, 0.0f, true, false);
+
+    // Warm 1 step, then track 6 steps
+    std::this_thread::sleep_for(std::chrono::milliseconds(18));
+    timer.tick();
+    rt.step(timer, ctrl, &profiler);
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 6; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        timer.tick();
+        profiler.begin_frame();
+        rt.step(timer, ctrl, &profiler);
+        profiler.end_frame();
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::EcsStep).smoothed_ms > 0.0);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Physics).smoothed_ms > 0.0);
+
+    const glm::vec3 player_mid = rt.scene().find_node(rt.scene().player_node_id())->transform.position;
+    IRIGE_CHECK(player_mid.z < player_before.z - 0.1f);
+    IRIGE_CHECK(std::abs(rt.scene().sun().azimuth_rad - sun_before) > 0.01f);
+
+    // Pause & Stop restore state cleanly
+    rt.toggle_pause_mode();
+    IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Paused);
+    rt.stop_play_mode();
+    IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Stopped);
+    IRIGE_CHECK(glm::length(rt.scene().find_node(rt.scene().player_node_id())->transform.position - player_before) < 1e-4f);
+    IRIGE_CHECK(std::abs(rt.scene().sun().azimuth_rad - sun_before) < 1e-4f);
+
+    rt.shutdown();
+    std::cout << "[PASS] test_engine_runtime_headless\n";
     return 0;
 }
 
@@ -1662,6 +1945,7 @@ int main(int argc, char** argv) {
     }
 
     if (test_arena_and_console() != 0) return 1;
+    if (test_frame_profiler_and_heightmap_ffi() != 0) return 1;
     if (test_scene_hierarchy_and_terrain_clamping() != 0) return 1;
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
     if (test_ecs_10k_cull_and_pack() != 0) return 1;
@@ -1669,8 +1953,9 @@ int main(int argc, char** argv) {
     if (test_viewport_picking() != 0) return 1;
     if (test_project_manager(project_root) != 0) return 1;
     if (test_physics_spatial_hash_and_character() != 0) return 1;
+    if (test_engine_runtime_headless(exe_dir, project_root) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 6 TESTS PASSED\n";
+    std::cout << "ALL STAGE 7 TESTS PASSED\n";
     return 0;
 }
