@@ -28,7 +28,9 @@
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
 #include "editor/editor_app.hpp"
+#include "editor/game_exporter.hpp"
 #include "editor/project_manager.hpp"
+#include "editor/undo_stack.hpp"
 #include "irige/c_api.h"
 #include "irige/script_api.h"
 #include "rhi/bone_palette_buffer.hpp"
@@ -43,6 +45,7 @@
 #include "runtime/engine_runtime.hpp"
 #include "scene/camera.hpp"
 #include "scene/picking.hpp"
+#include "scene/project_manifest.hpp"
 #include "scene/scene.hpp"
 #include "scene/scene_serializer.hpp"
 #include "scripting/native_script_host.hpp"
@@ -1478,45 +1481,123 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         IRIGE_CHECK(!editor.audio_engine().is_node_playing(editor.scene().beacon_audio_node_id()));
     }
 
+    // Stage 10: EditorApp Undo/Redo (zero heap allocs, Play isolation, clear on New Scene)
+    {
+        IRIGE_CHECK(editor.new_scene());
+        IRIGE_CHECK(!editor.can_undo());
+        IRIGE_CHECK(!editor.can_redo());
+
+        const auto base_count = editor.scene().node_count();
+        const auto pillar_id = editor.scene().sample_pillar_node_id();
+        const float pillar_orig_x = editor.scene().find_node(pillar_id)->transform.position.x;
+
+        const auto added_id = editor.scene().add_node(
+            "UndoProp", irige::scene::NodeType::Empty, editor.scene().root_id());
+        IRIGE_CHECK(added_id != irige::scene::kInvalidNodeId);
+        editor.select_node(added_id);
+        editor.record_undo("Add UndoProp");
+
+        editor.scene().find_node(pillar_id)->transform.position.x = pillar_orig_x + 11.5f;
+        editor.select_node(pillar_id);
+        editor.record_undo("Move Pillar");
+
+        IRIGE_CHECK(editor.can_undo());
+        IRIGE_CHECK(!editor.can_redo());
+        IRIGE_CHECK(editor.undo_stack().undo_count() == 2u);
+
+        // Disabled during Play Mode
+        editor.enter_play_mode();
+        IRIGE_CHECK(!editor.can_undo());
+        IRIGE_CHECK(!editor.undo());
+        IRIGE_CHECK(!editor.redo());
+        editor.stop_play_mode();
+        IRIGE_CHECK(editor.can_undo());
+
+        // Steady-state Undo/Redo must allocate 0 heap blocks
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        IRIGE_CHECK(editor.undo());  // Revert Move Pillar
+        IRIGE_CHECK(std::abs(editor.scene().find_node(pillar_id)->transform.position.x - pillar_orig_x) < 1e-4f);
+        IRIGE_CHECK(editor.selected_node_id() == added_id);
+
+        IRIGE_CHECK(editor.undo());  // Revert Add UndoProp
+        IRIGE_CHECK(editor.scene().node_count() == base_count);
+        IRIGE_CHECK(!editor.can_undo());
+        IRIGE_CHECK(editor.can_redo());
+
+        IRIGE_CHECK(editor.redo());  // Redo Add UndoProp
+        IRIGE_CHECK(editor.scene().node_count() == base_count + 1u);
+        IRIGE_CHECK(editor.redo());  // Redo Move Pillar
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+        IRIGE_CHECK(std::abs(editor.scene().find_node(pillar_id)->transform.position.x - (pillar_orig_x + 11.5f)) < 1e-4f);
+        IRIGE_CHECK(!editor.can_redo());
+
+        // New scene resets stack cleanly
+        IRIGE_CHECK(editor.new_scene());
+        IRIGE_CHECK(!editor.can_undo());
+        IRIGE_CHECK(!editor.can_redo());
+    }
+
     IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
     editor.shutdown();
 
-    // Stage 7: Standalone RenderPipeline + EngineRuntime integration test (no EditorApp/ImGui)
+    // Stage 10: Editor-free Direct-to-Backbuffer Standalone RenderPipeline + EngineRuntime Play Loop (0 allocs)
     {
-        irige::rhi::RenderPipeline standalone_pipe;
+        auto standalone_pipe = std::make_unique<irige::rhi::RenderPipeline>();
         irige::rhi::RenderPipelineInitDesc pdesc{};
         pdesc.proc_loader = glfwGetProcAddress;
         pdesc.exe_dir = exe_dir;
         pdesc.project_root = project_root;
         pdesc.engine_root = project_root;
-        pdesc.initial_viewport_w = 320;
-        pdesc.initial_viewport_h = 240;
-        IRIGE_CHECK(standalone_pipe.init(pdesc));
-        IRIGE_CHECK(standalone_pipe.renderer() != nullptr);
+        pdesc.use_offscreen_fbo = false;
+        IRIGE_CHECK(standalone_pipe->init(pdesc));
+        IRIGE_CHECK(standalone_pipe->renderer() != nullptr);
+        IRIGE_CHECK(!standalone_pipe->viewport_framebuffer().is_valid());
 
-        irige::runtime::EngineRuntime standalone_rt;
+        auto standalone_rt = std::make_unique<irige::runtime::EngineRuntime>();
         irige::runtime::RuntimeHooks hooks{};
         hooks.force_null_audio = true;
-        standalone_pipe.fill_runtime_hooks(hooks);
-        IRIGE_CHECK(standalone_rt.init(
+        standalone_pipe->fill_runtime_hooks(hooks);
+        IRIGE_CHECK(standalone_rt->init(
             exe_dir, project_root, project_root, irige::rhi::QualityPreset::Low, hooks));
-        standalone_rt.setup_starter_scene();
+        standalone_rt->setup_starter_scene();
+        standalone_rt->enter_play_mode();
+        standalone_rt->set_character_test_input(1.0f, 0.0f, true, false);
 
         irige::core::FrameProfiler pipe_profiler;
-        pipe_profiler.begin_frame();
-        arena.reset();
-        const auto stats = standalone_pipe.render_frame(standalone_rt, arena, &pipe_profiler);
-        pipe_profiler.end_frame();
+        irige::runtime::RuntimeControlInput ctrl{};
+        // Warm 2 frames
+        for (int i = 0; i < 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(18));
+            timer.tick();
+            arena.reset();
+            standalone_rt->step(timer, ctrl, &pipe_profiler);
+            (void)standalone_pipe->render_backbuffer(*standalone_rt, arena, 320, 240, &pipe_profiler);
+        }
 
-        IRIGE_CHECK(stats.draw_calls == 8u);
-        IRIGE_CHECK(stats.total_entities == 10000u);
-        IRIGE_CHECK(stats.visible_entities > 0u);
+        g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        irige::rhi::RenderStats bb_stats{};
+        for (int i = 0; i < 6; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(18));
+            timer.tick();
+            pipe_profiler.begin_frame();
+            arena.reset();
+            standalone_rt->step(timer, ctrl, &pipe_profiler);
+            bb_stats = standalone_pipe->render_backbuffer(*standalone_rt, arena, 320, 240, &pipe_profiler);
+            pipe_profiler.end_frame();
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+        IRIGE_CHECK(bb_stats.draw_calls == 8u);
+        IRIGE_CHECK(bb_stats.total_entities == 10000u);
         IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ShadowPass).raw_ms > 0.0);
         IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ColorPass).raw_ms > 0.0);
         IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
 
-        standalone_rt.shutdown();
-        standalone_pipe.shutdown();
+        standalone_rt->shutdown();
+        standalone_pipe->shutdown();
     }
 
     renderer.reset();
@@ -2416,6 +2497,151 @@ int test_engine_runtime_headless(
     return 0;
 }
 
+int test_undo_stack_unit() {
+    auto scene = std::make_unique<irige::scene::Scene>();
+    irige::scene::Camera cam;
+    scene->sync_to_camera(cam);
+
+    irige::editor::UndoStack stack;
+    IRIGE_CHECK(!stack.can_undo());
+    IRIGE_CHECK(!stack.can_redo());
+    IRIGE_CHECK(stack.undo_count() == 0u);
+
+    const auto pillar_id = scene->sample_pillar_node_id();
+    const float base_x = scene->find_node(pillar_id)->transform.position.x;
+    irige::scene::NodeId sel = pillar_id;
+    std::uint32_t counter = 1u;
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+
+    stack.reset_from_scene(*scene, cam, sel, counter);
+    IRIGE_CHECK(!stack.can_undo());
+
+    // Push 3 distinct actions
+    scene->find_node(pillar_id)->transform.position.x = 10.0f;
+    stack.push_from_scene(*scene, cam, sel, counter, "Move 10");
+
+    const auto added_id = scene->add_node("PropA", irige::scene::NodeType::Empty, scene->root_id());
+    ++counter;
+    sel = added_id;
+    stack.push_from_scene(*scene, cam, sel, counter, "Add PropA");
+
+    scene->find_node(pillar_id)->transform.position.x = 25.0f;
+    sel = pillar_id;
+    stack.push_from_scene(*scene, cam, sel, counter, "Move 25");
+
+    IRIGE_CHECK(stack.undo_count() == 3u);
+    IRIGE_CHECK(std::string_view(stack.undo_label()) == "Move 25");
+
+    // Multi-step undo + redo
+    IRIGE_CHECK(stack.undo(*scene, cam, sel, counter) != nullptr);
+    IRIGE_CHECK(std::abs(scene->find_node(pillar_id)->transform.position.x - 10.0f) < 1e-5f);
+    IRIGE_CHECK(sel == added_id);
+    IRIGE_CHECK(std::string_view(stack.redo_label()) == "Move 25");
+
+    IRIGE_CHECK(stack.undo(*scene, cam, sel, counter) != nullptr);
+    IRIGE_CHECK(scene->find_node(added_id) == nullptr);
+    IRIGE_CHECK(stack.undo_count() == 1u);
+    IRIGE_CHECK(stack.redo_count() == 2u);
+
+    IRIGE_CHECK(stack.redo(*scene, cam, sel, counter) != nullptr);
+    IRIGE_CHECK(scene->find_node(added_id) != nullptr);
+    IRIGE_CHECK(stack.redo_count() == 1u);
+
+    // Pushing after an undo clears the redo tail cleanly
+    scene->find_node(pillar_id)->transform.position.x = 42.0f;
+    stack.push_from_scene(*scene, cam, sel, counter, "Branch 42");
+    IRIGE_CHECK(!stack.can_redo());
+    IRIGE_CHECK(stack.redo_count() == 0u);
+    IRIGE_CHECK(std::string_view(stack.undo_label()) == "Branch 42");
+
+    // Ring-buffer wrap-around beyond kMaxUndoEntries (64)
+    scene->reset_default();
+    sel = pillar_id;
+    counter = 1u;
+    scene->find_node(pillar_id)->transform.position.x = base_x;
+    stack.reset_from_scene(*scene, cam, sel, counter);
+
+    for (std::size_t step = 1u; step <= 75u; ++step) {
+        scene->find_node(pillar_id)->transform.position.x = static_cast<float>(step);
+        stack.push_from_scene(*scene, cam, sel, counter, "WrapStep");
+    }
+    IRIGE_CHECK(stack.undo_count() == irige::editor::UndoStack::kMaxUndoEntries);
+
+    for (std::size_t u = 0u; u < irige::editor::UndoStack::kMaxUndoEntries; ++u) {
+        IRIGE_CHECK(stack.undo(*scene, cam, sel, counter) != nullptr);
+    }
+    IRIGE_CHECK(!stack.can_undo());
+    IRIGE_CHECK(std::abs(scene->find_node(pillar_id)->transform.position.x - 11.0f) < 1e-4f);
+
+    for (std::size_t r = 0u; r < irige::editor::UndoStack::kMaxUndoEntries; ++r) {
+        IRIGE_CHECK(stack.redo(*scene, cam, sel, counter) != nullptr);
+    }
+    IRIGE_CHECK(!stack.can_redo());
+    IRIGE_CHECK(std::abs(scene->find_node(pillar_id)->transform.position.x - 75.0f) < 1e-4f);
+
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+
+    std::cout << "[PASS] test_undo_stack_unit\n";
+    return 0;
+}
+
+int test_game_exporter_and_standalone_runtime(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    const fs::path export_dir = fs::temp_directory_path(ec) / "irige_stage10_export_test";
+    fs::remove_all(export_dir, ec);
+
+    irige::editor::ExportRequest req{};
+    req.project = irige::scene::starter_project_manifest(project_root);
+    req.output_dir = export_dir;
+    req.exe_dir = exe_dir;
+    req.engine_root = project_root;
+
+    const irige::editor::ExportResult res = irige::editor::GameExporter::export_project(req);
+    IRIGE_CHECK(res.success);
+    IRIGE_CHECK(res.files_copied >= 8u);
+    IRIGE_CHECK(res.total_bytes > 0u);
+    IRIGE_CHECK(fs::exists(res.runtime_binary, ec));
+    IRIGE_CHECK(fs::exists(export_dir / "project.irige", ec));
+    IRIGE_CHECK(fs::is_directory(export_dir / "shaders", ec));
+    IRIGE_CHECK(fs::exists(export_dir / "shaders" / "pbr_skinned.vert", ec));
+    IRIGE_CHECK(fs::exists(export_dir / "assets" / "models" / "sample_character.glb", ec));
+    IRIGE_CHECK(fs::exists(export_dir / "assets" / "models" / "sample_pillar.glb", ec));
+    IRIGE_CHECK(fs::exists(export_dir / "assets" / "scenes" / "default.irige", ec));
+    IRIGE_CHECK(fs::exists(export_dir / "assets" / "audio" / "beacon_chime.wav", ec));
+    IRIGE_CHECK(fs::is_directory(export_dir / "scripts", ec));
+
+    // Verify the exported standalone executable actually boots and runs 5 frames cleanly with exit code 0
+#if defined(_WIN32)
+    const std::string cmd =
+        "cd /d \"" + export_dir.string() + "\" && \"" + res.runtime_binary.string() +
+        "\" --max-frames 5 --null-audio";
+#else
+    const std::string cmd =
+        "cd \"" + export_dir.string() + "\" && \"./" + res.runtime_binary.filename().string() +
+        "\" --max-frames 5 --null-audio";
+#endif
+    const int exit_code = std::system(cmd.c_str());
+    IRIGE_CHECK(exit_code == 0);
+
+    // Invalid empty destination fails cleanly
+    irige::editor::ExportRequest bad_req = req;
+    bad_req.output_dir.clear();
+    const auto bad_res = irige::editor::GameExporter::export_project(bad_req);
+    IRIGE_CHECK(!bad_res.success);
+    IRIGE_CHECK(!bad_res.error_message.empty());
+
+    fs::remove_all(export_dir, ec);
+    std::cout << "[PASS] test_game_exporter_and_standalone_runtime\n";
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2432,6 +2658,7 @@ int main(int argc, char** argv) {
     if (test_arena_and_console() != 0) return 1;
     if (test_frame_profiler_and_heightmap_ffi() != 0) return 1;
     if (test_scene_hierarchy_and_terrain_clamping() != 0) return 1;
+    if (test_undo_stack_unit() != 0) return 1;
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
     if (test_ecs_10k_cull_and_pack() != 0) return 1;
     if (test_scene_serialization(project_root) != 0) return 1;
@@ -2441,8 +2668,9 @@ int main(int argc, char** argv) {
     if (test_audio_engine_null_backend(project_root) != 0) return 1;
     if (test_skeletal_animation_cpu(project_root) != 0) return 1;
     if (test_engine_runtime_headless(exe_dir, project_root) != 0) return 1;
+    if (test_game_exporter_and_standalone_runtime(exe_dir, project_root) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 9 TESTS PASSED\n";
+    std::cout << "ALL STAGE 10 TESTS PASSED\n";
     return 0;
 }
