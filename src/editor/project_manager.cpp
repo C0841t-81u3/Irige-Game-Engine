@@ -243,13 +243,21 @@ bool ProjectManager::create_project(
         return false;
     }
     fs::create_directories(project_dir / "assets" / "models", ec);
+    fs::create_directories(project_dir / "assets" / "audio", ec);
     fs::create_directories(project_dir / "scripts", ec);
 
-    // Copy sample glTF asset when available so new projects are immediately runnable
+    // Copy sample glTF and audio assets when available so new projects are immediately runnable
     const fs::path src_pillar = template_assets_dir / "models" / "sample_pillar.glb";
     const fs::path dst_pillar = project_dir / "assets" / "models" / "sample_pillar.glb";
     if (fs::exists(src_pillar, ec)) {
         fs::copy_file(src_pillar, dst_pillar, fs::copy_options::overwrite_existing, ec);
+    }
+    for (const char* audio_file : {"ambient_pad.wav", "beacon_chime.wav"}) {
+        const fs::path src_audio = template_assets_dir / "audio" / audio_file;
+        const fs::path dst_audio = project_dir / "assets" / "audio" / audio_file;
+        if (fs::exists(src_audio, ec)) {
+            fs::copy_file(src_audio, dst_audio, fs::copy_options::overwrite_existing, ec);
+        }
     }
 
     scene::Scene starter_scene;
@@ -271,6 +279,10 @@ bool ProjectManager::create_project(
             player->character_state.position[1] = player->transform.position.y;
             player->character_state.position[2] = player->transform.position.z;
             player->character_state.is_grounded = 1u;
+        }
+        if (scene::SceneNode* beacon = starter_scene.find_node(starter_scene.beacon_audio_node_id())) {
+            beacon->transform.position.y = world::sample_highland_height(
+                beacon->transform.position.x, beacon->transform.position.z, cfg) + 2.5f;
         }
     }
     scene::Camera starter_cam;

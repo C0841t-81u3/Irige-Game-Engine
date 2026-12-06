@@ -19,6 +19,7 @@ const char* node_badge(scene::NodeType type) noexcept {
         case scene::NodeType::EntitySwarm:      return "[Swarm]";
         case scene::NodeType::MeshInstance:     return "[GLTF]";
         case scene::NodeType::CharacterBody3D:  return "[Body]";
+        case scene::NodeType::AudioSource3D:    return "[Audio]";
         case scene::NodeType::Empty:            return "[Node]";
     }
     return "[Node]";
@@ -89,7 +90,6 @@ void SceneTreePanel::draw(EditorContext& ctx) {
     }
 
     auto& scene = ctx.runtime->scene();
-    const auto& cam = ctx.runtime->camera();
 
     if (ImGui::Button("+ Add Node")) {
         ImGui::OpenPopup("AddNodePopup");
@@ -127,39 +127,19 @@ void SceneTreePanel::draw(EditorContext& ctx) {
         if (ImGui::MenuItem("MeshInstance (glTF)")) {
             create_with_type(scene::NodeType::MeshInstance, "Mesh");
             if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
-                glm::vec3 fwd = cam.forward();
-                fwd.y = 0.0f;
-                if (glm::dot(fwd, fwd) > 1e-4f) {
-                    fwd = glm::normalize(fwd);
-                } else {
-                    fwd = glm::vec3{0.0f, 0.0f, -1.0f};
-                }
-                const glm::vec3 pos_xz = cam.position + fwd * 22.0f;
-                added->transform.position = glm::vec3{
-                    pos_xz.x,
-                    ctx.runtime->sample_terrain_height(pos_xz.x, pos_xz.z),
-                    pos_xz.z,
-                };
+                added->transform.position = ctx.spawn_position_ahead(22.0f);
                 ctx.runtime->mark_colliders_dirty();
             }
         }
         if (ImGui::MenuItem("CharacterBody3D")) {
             create_with_type(scene::NodeType::CharacterBody3D, "Character");
             if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
-                glm::vec3 fwd = cam.forward();
-                fwd.y = 0.0f;
-                if (glm::dot(fwd, fwd) > 1e-4f) {
-                    fwd = glm::normalize(fwd);
-                } else {
-                    fwd = glm::vec3{0.0f, 0.0f, -1.0f};
-                }
-                const glm::vec3 pos_xz = cam.position + fwd * 12.0f;
-                const float ground_y = ctx.runtime->sample_terrain_height(pos_xz.x, pos_xz.z);
-                added->transform.position = glm::vec3{pos_xz.x, ground_y, pos_xz.z};
+                const glm::vec3 pos = ctx.spawn_position_ahead(12.0f);
+                added->transform.position = pos;
                 added->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
-                added->character_state.position[0] = pos_xz.x;
-                added->character_state.position[1] = ground_y;
-                added->character_state.position[2] = pos_xz.z;
+                added->character_state.position[0] = pos.x;
+                added->character_state.position[1] = pos.y;
+                added->character_state.position[2] = pos.z;
                 added->character_state.floor_normal[0] = 0.0f;
                 added->character_state.floor_normal[1] = 1.0f;
                 added->character_state.floor_normal[2] = 0.0f;
@@ -177,6 +157,15 @@ void SceneTreePanel::draw(EditorContext& ctx) {
                 added->character.follow_camera = !another_follow;
             }
         }
+        if (ImGui::MenuItem("AudioSource3D")) {
+            create_with_type(scene::NodeType::AudioSource3D, "AudioSource");
+            if (scene::SceneNode* added = scene.find_node(ctx.selected_node_id)) {
+                added->transform.position = ctx.spawn_position_ahead(12.0f, 2.0f);
+                scene::Scene::set_node_audio(*added, "assets/audio/beacon_chime.wav");
+                added->audio.spatialized = true;
+                ctx.runtime->sync_audio_source(*added);
+            }
+        }
         ImGui::EndPopup();
     }
 
@@ -187,6 +176,7 @@ void SceneTreePanel::draw(EditorContext& ctx) {
     if (ImGui::Button("Remove")) {
         if (scene.remove_node(ctx.selected_node_id)) {
             ctx.runtime->script_host().prune_missing_nodes(scene);
+            ctx.runtime->audio_engine().prune_missing_nodes(scene);
             ctx.selected_node_id = scene.root_id();
             ctx.runtime->mark_colliders_dirty();
             ctx.mark_scene_dirty();

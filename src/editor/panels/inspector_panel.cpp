@@ -326,6 +326,81 @@ void InspectorPanel::draw_character_section(EditorContext& ctx, scene::SceneNode
     }
 }
 
+void InspectorPanel::draw_audio_section(EditorContext& ctx, scene::SceneNode& node) {
+    if (!ImGui::CollapsingHeader("AudioSource3D (Spatial Audio)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    auto& audio = ctx.runtime->audio_engine();
+    auto& au = node.audio;
+
+    const bool enter_clip = ImGui::InputTextWithHint(
+        "Audio Clip",
+        "assets/audio/beacon_chime.wav",
+        au.audio_path,
+        sizeof(au.audio_path),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (enter_clip || ImGui::Button("Load / Apply")) {
+        ctx.runtime->sync_audio_source(node);
+        ctx.mark_scene_dirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Clip")) {
+        au.audio_path[0] = '\0';
+        ctx.runtime->sync_audio_source(node);
+        ctx.mark_scene_dirty();
+    }
+
+    bool au_changed = false;
+    au_changed |= ImGui::SliderFloat("Volume", &au.volume, 0.0f, 2.0f, "%.2f");
+    au_changed |= ImGui::SliderFloat("Pitch", &au.pitch, 0.25f, 3.0f, "%.2f");
+    au_changed |= ImGui::DragFloat("Min Distance", &au.min_distance, 0.25f, 0.1f, 100.0f, "%.1f m");
+    if (au.max_distance < au.min_distance + 0.5f) {
+        au.max_distance = au.min_distance + 0.5f;
+    }
+    au_changed |= ImGui::DragFloat("Max Distance", &au.max_distance, 0.5f, au.min_distance + 0.5f, 500.0f, "%.1f m");
+    au_changed |= ImGui::Checkbox("3D Spatialized", &au.spatialized);
+    ImGui::SameLine();
+    au_changed |= ImGui::Checkbox("Loop", &au.looping);
+    ImGui::SameLine();
+    au_changed |= ImGui::Checkbox("Autoplay", &au.autoplay);
+    if (au_changed) {
+        ctx.mark_scene_dirty();
+    }
+
+    const bool has_clip = (au.audio_path[0] != '\0');
+    ImGui::BeginDisabled(!has_clip || !node.active);
+    if (ImGui::Button("Preview Play")) {
+        if (!audio.is_node_loaded(node.id)) {
+            ctx.runtime->sync_audio_source(node);
+        }
+        audio.play_node(node.id);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!audio.is_node_playing(node.id));
+    if (ImGui::Button("Stop")) {
+        audio.stop_node(node.id);
+    }
+    ImGui::EndDisabled();
+
+    const char* status_txt = "No clip assigned";
+    ImVec4 status_col = theme::kTextMuted;
+    if (audio.is_node_playing(node.id)) {
+        status_txt = audio.is_null_backend() ? "Playing (Null Backend)" : "Playing";
+        status_col = theme::kSuccessGreen;
+    } else if (audio.is_node_loaded(node.id)) {
+        status_txt = audio.is_null_backend() ? "Ready (Null Backend)" : "Ready";
+        status_col = theme::kAccentBlueHover;
+    } else if (audio.is_node_failed(node.id)) {
+        status_txt = "Failed to decode audio clip";
+        status_col = theme::kErrorRed;
+    }
+    ImGui::Text("Audio:");
+    ImGui::SameLine();
+    ImGui::TextColored(status_col, "%s", status_txt);
+}
+
 void InspectorPanel::draw_script_section(
     EditorContext& ctx,
     scene::SceneNode& node,
@@ -435,6 +510,9 @@ void InspectorPanel::draw(EditorContext& ctx) {
     }
     if (node->type == scene::NodeType::CharacterBody3D) {
         draw_character_section(ctx, *node);
+    }
+    if (node->type == scene::NodeType::AudioSource3D) {
+        draw_audio_section(ctx, *node);
     }
 
     draw_script_section(ctx, *node, is_playing, is_paused);

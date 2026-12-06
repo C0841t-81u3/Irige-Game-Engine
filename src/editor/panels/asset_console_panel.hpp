@@ -17,6 +17,7 @@ struct CachedAssetEntry {
     bool is_script_library{false};
     bool is_model_asset{false};
     bool is_scene_file{false};
+    bool is_audio_file{false};
 };
 
 enum class BottomTab : int {
@@ -46,6 +47,7 @@ private:
     void draw_output_console_tab(EditorContext& ctx);
     void draw_profiler_tab(EditorContext& ctx);
     void spawn_or_assign_model(EditorContext& ctx, std::string_view raw_path);
+    void spawn_or_assign_audio(EditorContext& ctx, std::string_view raw_path);
 
     std::filesystem::path project_root_{};
     std::filesystem::path exe_dir_{};

@@ -48,7 +48,8 @@ public:
         const std::filesystem::path& engine_root,
         bool persist_layout = true,
         const ProjectManifest* initial_project = nullptr,
-        const std::filesystem::path& history_file = ProjectManager::default_recent_file_path());
+        const std::filesystem::path& history_file = ProjectManager::default_recent_file_path(),
+        bool force_null_audio = false);
 
     void shutdown() noexcept;
 
@@ -128,6 +129,8 @@ public:
     [[nodiscard]] const rhi::RenderPipeline& render_pipeline() const noexcept { return pipeline_; }
     [[nodiscard]] core::FrameProfiler& profiler() noexcept { return profiler_; }
     [[nodiscard]] const core::FrameProfiler& profiler() const noexcept { return profiler_; }
+    [[nodiscard]] audio::AudioEngine& audio_engine() noexcept { return runtime_.audio_engine(); }
+    [[nodiscard]] const audio::AudioEngine& audio_engine() const noexcept { return runtime_.audio_engine(); }
     void select_bottom_tab(BottomTab tab) noexcept { asset_console_panel_.select_tab(tab); }
 
 private:

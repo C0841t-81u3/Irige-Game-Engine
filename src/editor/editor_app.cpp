@@ -111,7 +111,8 @@ bool EditorApp::init(
     const std::filesystem::path& engine_root,
     bool persist_layout,
     const ProjectManifest* initial_project,
-    const std::filesystem::path& history_file) {
+    const std::filesystem::path& history_file,
+    bool force_null_audio) {
     window_ = window;
     exe_dir_ = exe_dir;
     engine_root_ = engine_root;
@@ -138,6 +139,7 @@ bool EditorApp::init(
 
     runtime::RuntimeHooks rt_hooks{};
     rt_hooks.user_data = this;
+    rt_hooks.force_null_audio = force_null_audio;
     rt_hooks.log = &EditorApp::cb_log;
     rt_hooks.on_scene_dirty = &EditorApp::cb_mark_dirty;
     rt_hooks.on_terrain_stats = &EditorApp::cb_terrain_stats;
@@ -208,7 +210,7 @@ bool EditorApp::init(
         std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
         log_message(IRIGE_LOG_INFO, buf);
     }
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 7 workspace ready (L2 Heightmap + Parallel ECS + Ring SSBO + Profiler).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 8 workspace ready (3D Spatial Audio + Profiler + Ring SSBO + Parallel ECS).");
     return true;
 }
 

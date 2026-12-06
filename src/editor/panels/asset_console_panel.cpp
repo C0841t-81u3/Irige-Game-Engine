@@ -38,10 +38,16 @@ bool is_scene_file_ext(const std::filesystem::path& p) {
     return p.extension().string() == ".irige" && p.filename() != "project.irige";
 }
 
+bool is_audio_file_ext(const std::filesystem::path& p) {
+    const std::string ext = p.extension().string();
+    return ext == ".wav" || ext == ".ogg" || ext == ".mp3";
+}
+
 ImVec4 profiler_bar_color(core::ProfilePass pass) noexcept {
     switch (pass) {
         case core::ProfilePass::EcsStep:     return ImVec4(0.28f, 0.72f, 0.46f, 0.92f);
         case core::ProfilePass::Physics:     return ImVec4(0.27f, 0.58f, 0.85f, 0.92f);
+        case core::ProfilePass::Audio:       return ImVec4(0.84f, 0.48f, 0.78f, 0.92f);
         case core::ProfilePass::CullAndPack: return ImVec4(0.55f, 0.48f, 0.84f, 0.92f);
         case core::ProfilePass::ShadowPass:  return ImVec4(0.85f, 0.63f, 0.25f, 0.92f);
         case core::ProfilePass::ColorPass:   return ImVec4(0.86f, 0.42f, 0.30f, 0.92f);
@@ -117,6 +123,7 @@ void AssetConsolePanel::refresh_assets() {
         item.is_script_library = !item.is_directory && is_shared_library_ext(p);
         item.is_model_asset = !item.is_directory && is_model_file_ext(p);
         item.is_scene_file = !item.is_directory && is_scene_file_ext(p);
+        item.is_audio_file = !item.is_directory && is_audio_file_ext(p);
         if (!item.is_directory) {
             item.size_bytes = entry.file_size(ec);
         }
@@ -157,22 +164,43 @@ void AssetConsolePanel::spawn_or_assign_model(EditorContext& ctx, std::string_vi
         return;
     }
     if (scene::SceneNode* node = scene.find_node(created)) {
-        const auto& cam = ctx.runtime->camera();
-        glm::vec3 fwd = cam.forward();
-        fwd.y = 0.0f;
-        if (glm::dot(fwd, fwd) > 1e-4f) {
-            fwd = glm::normalize(fwd);
-        } else {
-            fwd = glm::vec3{0.0f, 0.0f, -1.0f};
-        }
-        const glm::vec3 spawn_xz = cam.position + fwd * 22.0f;
-        node->transform.position = glm::vec3{
-            spawn_xz.x,
-            ctx.runtime->sample_terrain_height(spawn_xz.x, spawn_xz.z),
-            spawn_xz.z,
-        };
+        node->transform.position = ctx.spawn_position_ahead(22.0f);
         node->transform.scale = glm::vec3{2.5f, 2.5f, 2.5f};
         ctx.assign_node_model(*node, raw_path);
+        ctx.selected_node_id = created;
+        ctx.mark_scene_dirty();
+    }
+}
+
+void AssetConsolePanel::spawn_or_assign_audio(EditorContext& ctx, std::string_view raw_path) {
+    if (!ctx.runtime) {
+        return;
+    }
+    auto& scene = ctx.runtime->scene();
+    if (scene::SceneNode* sel = scene.find_node(ctx.selected_node_id);
+        sel && sel->type == scene::NodeType::AudioSource3D) {
+        scene::Scene::set_node_audio(*sel, raw_path);
+        ctx.runtime->sync_audio_source(*sel);
+        ctx.mark_scene_dirty();
+        return;
+    }
+
+    const std::string stem = std::filesystem::path(raw_path).stem().string();
+    char name_buf[64];
+    std::snprintf(name_buf, sizeof(name_buf), "%.*s_%u",
+                  static_cast<int>(std::min<std::size_t>(stem.size(), 44)),
+                  stem.empty() ? "Audio" : stem.c_str(),
+                  ctx.added_node_counter++);
+    const scene::NodeId created = scene.add_node(name_buf, scene::NodeType::AudioSource3D, scene.root_id());
+    if (created == scene::kInvalidNodeId) {
+        ctx.log_message(IRIGE_LOG_WARN, "[Scene] Maximum node capacity reached");
+        return;
+    }
+    if (scene::SceneNode* node = scene.find_node(created)) {
+        node->transform.position = ctx.spawn_position_ahead(14.0f, 2.0f);
+        node->audio.spatialized = true;
+        scene::Scene::set_node_audio(*node, raw_path);
+        ctx.runtime->sync_audio_source(*node);
         ctx.selected_node_id = created;
         ctx.mark_scene_dirty();
     }
@@ -213,6 +241,21 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
         refresh_assets();
     }
     ImGui::SameLine();
+    if (ImGui::Button("Audio")) {
+        const std::filesystem::path audio_dir = project_root_ / "assets" / "audio";
+        const std::filesystem::path exe_audio = exe_dir_ / "assets" / "audio";
+        const std::filesystem::path eng_audio = engine_root_ / "assets" / "audio";
+        std::error_code ec;
+        if (std::filesystem::exists(audio_dir, ec)) {
+            browser_dir_ = audio_dir;
+        } else if (std::filesystem::exists(exe_audio, ec)) {
+            browser_dir_ = exe_audio;
+        } else {
+            browser_dir_ = eng_audio;
+        }
+        refresh_assets();
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Scenes")) {
         const std::filesystem::path proj_scenes = project_root_ / "scenes";
         const std::filesystem::path proj_asset_scenes = project_root_ / "assets" / "scenes";
@@ -242,6 +285,8 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
         has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_model_asset;
     const bool has_selected_scene =
         has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_scene_file;
+    const bool has_selected_audio =
+        has_valid_sel && browser_entries_[static_cast<std::size_t>(selected_browser_index_)].is_audio_file;
 
     ImGui::BeginDisabled(!has_selected_lib || ctx.selected_node_id == scene::kInvalidNodeId);
     if (ImGui::Button("Attach Script")) {
@@ -273,6 +318,13 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
         ctx.load_scene(entry.full_path);
     }
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!has_selected_audio);
+    if (ImGui::Button("Spawn / Assign Audio")) {
+        const auto& entry = browser_entries_[static_cast<std::size_t>(selected_browser_index_)];
+        spawn_or_assign_audio(ctx, entry.full_path);
+    }
+    ImGui::EndDisabled();
 
     ImGui::TextColored(theme::kTextMuted, "Path: %s", browser_dir_display_);
     ImGui::Separator();
@@ -297,19 +349,25 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
         } else if (entry.is_scene_file) {
             std::snprintf(row_label, sizeof(row_label), "[SCENE] %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
+        } else if (entry.is_audio_file) {
+            std::snprintf(row_label, sizeof(row_label), "[AUDIO] %s  (%.1f KB)",
+                          entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         } else {
             std::snprintf(row_label, sizeof(row_label), "        %s  (%.1f KB)",
                           entry.name, static_cast<double>(entry.size_bytes) / 1024.0);
         }
 
         const bool pushed_color =
-            entry.is_directory || entry.is_script_library || entry.is_model_asset || entry.is_scene_file;
+            entry.is_directory || entry.is_script_library || entry.is_model_asset ||
+            entry.is_scene_file || entry.is_audio_file;
         if (entry.is_directory) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kAccentBlueHover);
         } else if (entry.is_script_library || entry.is_scene_file) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kSuccessGreen);
         } else if (entry.is_model_asset) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarnAmber);
+        } else if (entry.is_audio_file) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.56f, 0.84f, 1.0f));
         }
 
         ImGui::PushID(static_cast<int>(i));
@@ -344,6 +402,8 @@ void AssetConsolePanel::draw_asset_browser_tab(EditorContext& ctx) {
                 } else if (entry.is_scene_file) {
                     ctx.load_scene(entry.full_path);
                     break;
+                } else if (entry.is_audio_file) {
+                    spawn_or_assign_audio(ctx, entry.full_path);
                 }
             }
         }
@@ -433,9 +493,10 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
     }
     ImGui::Separator();
 
-    constexpr std::array<core::ProfilePass, 7> kDisplayOrder{
+    constexpr std::array<core::ProfilePass, 8> kDisplayOrder{
         core::ProfilePass::EcsStep,
         core::ProfilePass::Physics,
+        core::ProfilePass::Audio,
         core::ProfilePass::CullAndPack,
         core::ProfilePass::ShadowPass,
         core::ProfilePass::ColorPass,
@@ -487,16 +548,20 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
     if (ctx.pipeline) {
         const auto& inst = ctx.pipeline->instanced_pass();
         const auto& sp = ctx.pipeline->shadow_pass();
-        char hw_buf[192];
+        const std::size_t voices_playing = ctx.runtime ? ctx.runtime->audio_engine().playing_source_count() : 0u;
+        const std::size_t voices_loaded = ctx.runtime ? ctx.runtime->audio_engine().loaded_source_count() : 0u;
+        char hw_buf[224];
         std::snprintf(hw_buf, sizeof(hw_buf),
-                      "Ring SSBO: %.2f MB (3x %zu KB, slice #%zu, align %zu B)  |  Shadow: %dx%d (%.2f MB)",
+                      "Ring SSBO: %.2f MB (3x %zu KB, slice #%zu, align %zu B)  |  Shadow: %dx%d (%.2f MB)  |  Audio Voices: %zu / %zu",
                       static_cast<double>(inst.vram_bytes()) / (1024.0 * 1024.0),
                       inst.ssbo_frame_stride() / 1024u,
                       inst.ring_frame(),
                       inst.ssbo_offset_alignment(),
                       sp.resolution(),
                       sp.resolution(),
-                      static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0));
+                      static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0),
+                      voices_playing,
+                      voices_loaded);
         ImGui::TextColored(theme::kTextMuted, "%s", hw_buf);
     }
 }

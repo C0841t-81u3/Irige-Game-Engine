@@ -94,6 +94,24 @@ struct EditorContext {
         }
         return ok;
     }
+
+    /// Computes a terrain-grounded spawn position `distance` meters ahead of the active camera.
+    [[nodiscard]] glm::vec3 spawn_position_ahead(float distance, float y_offset = 0.0f) const noexcept {
+        if (!runtime) {
+            return glm::vec3{0.0f, y_offset, 0.0f};
+        }
+        const auto& cam = runtime->camera();
+        glm::vec3 fwd = cam.forward();
+        fwd.y = 0.0f;
+        const float len_sq = glm::dot(fwd, fwd);
+        fwd = (len_sq > 1e-4f) ? (fwd / std::sqrt(len_sq)) : glm::vec3{0.0f, 0.0f, -1.0f};
+        const glm::vec3 pos_xz = cam.position + fwd * distance;
+        return glm::vec3{
+            pos_xz.x,
+            runtime->sample_terrain_height(pos_xz.x, pos_xz.z) + y_offset,
+            pos_xz.z,
+        };
+    }
 };
 
 /// Base interface implemented by all modular editor workspace panels.
