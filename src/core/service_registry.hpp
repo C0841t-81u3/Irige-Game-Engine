@@ -29,7 +29,7 @@ public:
 };
 
 /// Non-owning typed adapter binding an arbitrary engine subsystem to `IService` cleanly.
-template <typename T, void (T::*ShutdownFn)() noexcept = nullptr>
+template <typename T, void (T::*ShutdownFn)() noexcept>
 class ServiceAdapter final : public IService {
 public:
     ServiceAdapter() noexcept = default;
@@ -46,10 +46,8 @@ public:
     }
 
     void shutdown() noexcept override {
-        if constexpr (ShutdownFn != nullptr) {
-            if (instance_) {
-                (instance_->*ShutdownFn)();
-            }
+        if (instance_) {
+            (instance_->*ShutdownFn)();
         }
     }
 
