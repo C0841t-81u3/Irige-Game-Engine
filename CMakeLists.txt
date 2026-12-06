@@ -168,7 +168,18 @@ FetchContent_Declare(
     SOURCE_SUBDIR  src
 )
 
-FetchContent_MakeAvailable(glfw glm imgui cgltf stb imguizmo)
+# miniaudio 0.11.26 - Cross-platform 3D spatial audio mixer & asset decoders
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(
+    miniaudio
+    URL           https://github.com/mackron/miniaudio/archive/refs/tags/0.11.26.tar.gz
+    URL_HASH      SHA256=838ba55a21c9142adf7b76bdc4351e5cd8b7ae128f46b25ec25f94ae9969c600
+    SOURCE_SUBDIR extras
+)
+
+FetchContent_MakeAvailable(glfw glm imgui cgltf stb imguizmo miniaudio)
 
 find_package(OpenGL REQUIRED)
 
@@ -183,6 +194,45 @@ if(MSVC)
     target_compile_options(irige_asset_deps PRIVATE /W0)
 else()
     target_compile_options(irige_asset_deps PRIVATE -w)
+endif()
+
+add_library(irige_audio_deps STATIC
+    src/third_party/audio_deps.c
+)
+set_target_properties(irige_audio_deps PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+target_include_directories(irige_audio_deps SYSTEM PUBLIC
+    "${miniaudio_SOURCE_DIR}"
+    "${stb_SOURCE_DIR}"
+)
+if(MSVC)
+    target_compile_options(irige_audio_deps PRIVATE /W0)
+else()
+    target_compile_options(irige_audio_deps PRIVATE -w)
+endif()
+if(WIN32)
+    target_link_libraries(irige_audio_deps PUBLIC ole32 winmm user32)
+elseif(APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(irige_audio_deps PUBLIC
+        "-framework CoreAudio"
+        "-framework AudioToolbox"
+        "-framework AudioUnit"
+        "-framework CoreFoundation"
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+        m
+    )
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(irige_audio_deps PUBLIC
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+        m
+    )
 endif()
 
 add_library(imgui STATIC
@@ -266,6 +316,7 @@ target_include_directories(irige_engine PRIVATE
 target_link_libraries(irige_engine PRIVATE
     irige_core
     irige_asset_deps
+    irige_audio_deps
     imgui
     imguizmo
     glfw
@@ -341,6 +392,7 @@ if(BUILD_TESTING)
     target_link_libraries(irige_tests PRIVATE
         irige_core
         irige_asset_deps
+        irige_audio_deps
         imgui
         imguizmo
         glfw
