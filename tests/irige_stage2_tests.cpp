@@ -19,6 +19,7 @@
 #include <imgui.h>
 
 #include "assets/gltf_importer.hpp"
+#include "audio/audio_engine.hpp"
 #include "core/arena.hpp"
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
@@ -255,7 +256,7 @@ int test_scene_hierarchy_and_terrain_clamping() {
     irige::scene::Camera cam;
     scene.sync_to_camera(cam);
 
-    IRIGE_CHECK(scene.node_count() == 7);
+    IRIGE_CHECK(scene.node_count() == 8);
     IRIGE_CHECK(scene.find_node_by_name("Root") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("MainCamera") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SunLight") != nullptr);
@@ -263,6 +264,7 @@ int test_scene_hierarchy_and_terrain_clamping() {
     IRIGE_CHECK(scene.find_node_by_name("EntitySwarm") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("SamplePillar") != nullptr);
     IRIGE_CHECK(scene.find_node_by_name("Player") != nullptr);
+    IRIGE_CHECK(scene.find_node_by_name("BeaconAudio") != nullptr);
 
     // Core nodes cannot be removed, and second Root cannot be created
     IRIGE_CHECK(!scene.remove_node(scene.root_id()));
@@ -271,7 +273,7 @@ int test_scene_hierarchy_and_terrain_clamping() {
     IRIGE_CHECK(!scene.remove_node(scene.terrain_node_id()));
     IRIGE_CHECK(!scene.remove_node(scene.swarm_node_id()));
     IRIGE_CHECK(scene.add_node("SecondRoot", irige::scene::NodeType::Root) == irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 7);
+    IRIGE_CHECK(scene.node_count() == 8);
 
     // Dangling parent_id falls back cleanly to Root
     const auto orphan = scene.add_node("FallbackChild", irige::scene::NodeType::Empty, 999999ull);
@@ -284,10 +286,10 @@ int test_scene_hierarchy_and_terrain_clamping() {
     const auto child = scene.add_node("PropChild", irige::scene::NodeType::Empty, parent);
     IRIGE_CHECK(parent != irige::scene::kInvalidNodeId);
     IRIGE_CHECK(child != irige::scene::kInvalidNodeId);
-    IRIGE_CHECK(scene.node_count() == 9);
+    IRIGE_CHECK(scene.node_count() == 10);
 
     IRIGE_CHECK(scene.remove_node(parent));
-    IRIGE_CHECK(scene.node_count() == 7);
+    IRIGE_CHECK(scene.node_count() == 8);
     IRIGE_CHECK(scene.find_node(parent) == nullptr);
     IRIGE_CHECK(scene.find_node(child) == nullptr);
 
@@ -385,6 +387,9 @@ int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir)
         &test_api_set_transform,
         &test_api_get_sun,
         &test_api_set_sun,
+        nullptr,
+        nullptr,
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -951,8 +956,12 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         project_root,
         false,
         nullptr,
-        test_history_file));
-    IRIGE_CHECK(editor.scene().node_count() == 7);
+        test_history_file,
+        true));
+    IRIGE_CHECK(editor.scene().node_count() == 8);
+    IRIGE_CHECK(editor.audio_engine().is_initialized());
+    IRIGE_CHECK(editor.audio_engine().is_null_backend());
+    IRIGE_CHECK(editor.audio_engine().loaded_source_count() >= 1u);
     IRIGE_CHECK(editor.console().count() >= 3);
     IRIGE_CHECK(irige_ecs_count(editor.ecs_world()) == 10000u);
     IRIGE_CHECK(editor.shadow_pass().is_valid());
@@ -1303,9 +1312,11 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
             editor.tick_and_render(arena, timer);
         }
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::TotalFrame).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::Audio).smoothed_ms > 0.0);
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::ShadowPass).smoothed_ms > 0.0);
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::ColorPass).smoothed_ms > 0.0);
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::EditorUi).smoothed_ms > 0.0);
+        IRIGE_CHECK(!editor.audio_engine().is_node_playing(editor.scene().beacon_audio_node_id()));
 
         g_cpp_new_allocs.store(0, std::memory_order_relaxed);
         g_imgui_allocs.store(0, std::memory_order_relaxed);
@@ -1318,6 +1329,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
 
         editor.enter_play_mode();
+        IRIGE_CHECK(editor.audio_engine().is_node_playing(editor.scene().beacon_audio_node_id()));
         editor.set_character_test_input(1.0f, 0.0f, false, false);
         for (int i = 0; i < 10; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(18));
@@ -1325,6 +1337,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         }
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::EcsStep).smoothed_ms > 0.0);
         IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::Physics).smoothed_ms > 0.0);
+        IRIGE_CHECK(editor.profiler().stats(irige::core::ProfilePass::Audio).smoothed_ms > 0.0);
 
         g_cpp_new_allocs.store(0, std::memory_order_relaxed);
         g_imgui_allocs.store(0, std::memory_order_relaxed);
@@ -1337,6 +1350,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
         IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
         IRIGE_CHECK(g_imgui_allocs.load(std::memory_order_relaxed) == 0);
         editor.stop_play_mode();
+        IRIGE_CHECK(!editor.audio_engine().is_node_playing(editor.scene().beacon_audio_node_id()));
     }
 
     IRIGE_CHECK(irige::rhi::gl::GetError() == GL_NO_ERROR);
@@ -1357,6 +1371,7 @@ int test_rhi_fbo_and_editor(const std::filesystem::path& exe_dir, const std::fil
 
         irige::runtime::EngineRuntime standalone_rt;
         irige::runtime::RuntimeHooks hooks{};
+        hooks.force_null_audio = true;
         standalone_pipe.fill_runtime_hooks(hooks);
         IRIGE_CHECK(standalone_rt.init(
             exe_dir, project_root, project_root, irige::rhi::QualityPreset::Low, hooks));
@@ -1471,6 +1486,20 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     child->active = false;
     child->transform.position = glm::vec3{1.0f, 3.0f, -2.0f};
 
+    const irige::scene::NodeId ambient_audio_id = src_scene.add_node(
+        "AmbientAudio", irige::scene::NodeType::AudioSource3D, src_scene.root_id());
+    IRIGE_CHECK(ambient_audio_id != irige::scene::kInvalidNodeId);
+    auto* ambient_audio = src_scene.find_node(ambient_audio_id);
+    IRIGE_CHECK(ambient_audio != nullptr);
+    irige::scene::Scene::set_node_audio(*ambient_audio, "assets/audio/ambient_pad.wav");
+    ambient_audio->audio.volume = 0.65f;
+    ambient_audio->audio.pitch = 1.15f;
+    ambient_audio->audio.min_distance = 5.0f;
+    ambient_audio->audio.max_distance = 80.0f;
+    ambient_audio->audio.spatialized = false;
+    ambient_audio->audio.looping = true;
+    ambient_audio->audio.autoplay = false;
+
     const fs::path tmp_scene = fs::temp_directory_path(ec) / "irige_roundtrip_test.irige";
     fs::remove(tmp_scene, ec);
     std::string ser_err;
@@ -1479,7 +1508,7 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     irige::scene::Scene dst_scene;
     irige::scene::Camera dst_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(tmp_scene, dst_scene, dst_cam, ser_err));
-    IRIGE_CHECK(dst_scene.node_count() == 8u);
+    IRIGE_CHECK(dst_scene.node_count() == 10u);
     IRIGE_CHECK(glm::length(dst_cam.position - src_cam.position) < 1e-4f);
     IRIGE_CHECK(std::abs(dst_cam.fov_deg - 62.0f) < 1e-4f);
     IRIGE_CHECK(!dst_cam.clamp_to_terrain);
@@ -1510,15 +1539,27 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
     IRIGE_CHECK(!dst_player->character.follow_camera);
     IRIGE_CHECK(std::abs(dst_player->albedo_tint.x - 0.35f) < 1e-4f);
 
+    const auto* dst_beacon = dst_scene.find_node(dst_scene.beacon_audio_node_id());
+    const auto* dst_ambient = dst_scene.find_node_by_name("AmbientAudio");
+    IRIGE_CHECK(dst_beacon != nullptr && dst_ambient != nullptr);
+    IRIGE_CHECK(std::string_view(dst_beacon->audio.audio_path) == "assets/audio/beacon_chime.wav");
+    IRIGE_CHECK(dst_beacon->audio.spatialized && dst_beacon->audio.looping && dst_beacon->audio.autoplay);
+    IRIGE_CHECK(std::string_view(dst_ambient->audio.audio_path) == "assets/audio/ambient_pad.wav");
+    IRIGE_CHECK(std::abs(dst_ambient->audio.volume - 0.65f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_ambient->audio.pitch - 1.15f) < 1e-4f);
+    IRIGE_CHECK(std::abs(dst_ambient->audio.max_distance - 80.0f) < 1e-3f);
+    IRIGE_CHECK(!dst_ambient->audio.spatialized && dst_ambient->audio.looping && !dst_ambient->audio.autoplay);
+
     // 3. Built-in default starter scene loads cleanly
     irige::scene::Scene default_scene;
     irige::scene::Camera default_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(
         project_root / "assets" / "scenes" / "default.irige", default_scene, default_cam, ser_err));
-    IRIGE_CHECK(default_scene.node_count() == 7u);
+    IRIGE_CHECK(default_scene.node_count() == 8u);
     IRIGE_CHECK(default_scene.find_node(default_scene.player_node_id()) != nullptr);
+    IRIGE_CHECK(default_scene.find_node(default_scene.beacon_audio_node_id()) != nullptr);
 
-    // 4. Backwards compatibility: Stage 5 scene without CharacterBody3D loads cleanly
+    // 4. Backwards compatibility: Stage 5 scene without CharacterBody3D/AudioSource3D loads cleanly
     irige::scene::Scene legacy_scene;
     irige::scene::Camera legacy_cam;
     const char* legacy_text =
@@ -1531,18 +1572,19 @@ int test_scene_serialization(const std::filesystem::path& project_root) {
         legacy_text, legacy_scene, legacy_cam, ser_err));
     IRIGE_CHECK(legacy_scene.node_count() == 4u);
     IRIGE_CHECK(legacy_scene.player_node_id() == irige::scene::kInvalidNodeId);
+    IRIGE_CHECK(legacy_scene.beacon_audio_node_id() == irige::scene::kInvalidNodeId);
 
     // 5. Error handling keeps caller scene intact
     IRIGE_CHECK(!irige::scene::SceneSerializer::load(
         fs::temp_directory_path(ec) / "missing_nonexistent_scene.irige", dst_scene, dst_cam, ser_err));
     IRIGE_CHECK(!ser_err.empty());
-    IRIGE_CHECK(dst_scene.node_count() == 8u);
+    IRIGE_CHECK(dst_scene.node_count() == 10u);
 
     IRIGE_CHECK(!irige::scene::SceneSerializer::deserialize_from_string(
         "[irige_scene format=99]\n[node name=\"Root\" type=\"Root\" parent=\"\"]\n",
         dst_scene, dst_cam, ser_err));
     IRIGE_CHECK(!ser_err.empty());
-    IRIGE_CHECK(dst_scene.node_count() == 8u);
+    IRIGE_CHECK(dst_scene.node_count() == 10u);
 
     fs::remove(tmp_scene, ec);
     std::cout << "[PASS] test_scene_serialization\n";
@@ -1640,6 +1682,17 @@ int test_viewport_picking() {
     hit = irige::scene::pick_scene_node(scene, player_ray, lookup_cb, &bounds_ctx, scene.camera_node_id());
     IRIGE_CHECK(hit.hit && hit.node_id == player->id);
 
+    // Proxy bounds picking on AudioSource3D (BeaconAudio)
+    auto* beacon = scene.find_node(scene.beacon_audio_node_id());
+    IRIGE_CHECK(beacon != nullptr);
+    beacon->transform.position = glm::vec3{35.0f, 8.0f, -15.0f};
+    const irige::scene::Ray beacon_ray{
+        beacon->transform.position + glm::vec3{0.0f, 0.0f, 6.0f},
+        glm::vec3{0.0f, 0.0f, -1.0f},
+    };
+    hit = irige::scene::pick_scene_node(scene, beacon_ray, lookup_cb, &bounds_ctx, scene.camera_node_id());
+    IRIGE_CHECK(hit.hit && hit.node_id == beacon->id);
+
     std::cout << "[PASS] test_viewport_picking\n";
     return 0;
 }
@@ -1660,6 +1713,8 @@ int test_project_manager(const std::filesystem::path& project_root) {
     IRIGE_CHECK(fs::exists(tmp_proj / "project.irige", ec));
     IRIGE_CHECK(fs::exists(tmp_proj / "scenes" / "main.irige", ec));
     IRIGE_CHECK(fs::is_directory(tmp_proj / "assets" / "models", ec));
+    IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "audio" / "beacon_chime.wav", ec));
+    IRIGE_CHECK(fs::exists(tmp_proj / "assets" / "audio" / "ambient_pad.wav", ec));
     IRIGE_CHECK(fs::is_directory(tmp_proj / "scripts", ec));
 
     irige::editor::ProjectManifest reloaded{};
@@ -1670,7 +1725,7 @@ int test_project_manager(const std::filesystem::path& project_root) {
     irige::scene::Scene main_scene;
     irige::scene::Camera main_cam;
     IRIGE_CHECK(irige::scene::SceneSerializer::load(tmp_proj / reloaded.main_scene, main_scene, main_cam, err));
-    IRIGE_CHECK(main_scene.node_count() == 7u);
+    IRIGE_CHECK(main_scene.node_count() == 8u);
 
     // Recent projects deduplication + reload
     irige::editor::ProjectManager::add_recent(tmp_hist, reloaded);
@@ -1852,6 +1907,99 @@ int test_frame_profiler_and_heightmap_ffi() {
     return 0;
 }
 
+int test_audio_engine_null_backend(const std::filesystem::path& project_root) {
+    namespace fs = std::filesystem;
+
+    irige::audio::AudioEngine engine;
+    irige::audio::AudioEngineInitDesc desc{};
+    desc.force_null_backend = true;
+    IRIGE_CHECK(engine.init(desc));
+    IRIGE_CHECK(engine.is_initialized());
+    IRIGE_CHECK(engine.is_null_backend());
+
+    irige::scene::Scene scene;
+    scene.reset_default(irige::rhi::QualityPreset::Low);
+    auto* beacon = scene.find_node(scene.beacon_audio_node_id());
+    IRIGE_CHECK(beacon != nullptr);
+
+    const fs::path beacon_wav = project_root / "assets" / "audio" / "beacon_chime.wav";
+    const fs::path ambient_wav = project_root / "assets" / "audio" / "ambient_pad.wav";
+    IRIGE_CHECK(engine.sync_node_source(*beacon, beacon_wav.string()));
+    IRIGE_CHECK(engine.is_node_loaded(beacon->id));
+    IRIGE_CHECK(!engine.is_node_failed(beacon->id));
+
+    const auto amb_id = scene.add_node("TestAmbient", irige::scene::NodeType::AudioSource3D, scene.root_id());
+    IRIGE_CHECK(amb_id != irige::scene::kInvalidNodeId);
+    auto* amb = scene.find_node(amb_id);
+    IRIGE_CHECK(amb != nullptr);
+    irige::scene::Scene::set_node_audio(*amb, "assets/audio/ambient_pad.wav");
+    amb->audio.looping = true;
+    amb->audio.spatialized = false;
+    amb->audio.autoplay = false;
+    IRIGE_CHECK(engine.sync_node_source(*amb, ambient_wav.string()));
+    IRIGE_CHECK(engine.loaded_source_count() == 2u);
+
+    // Missing / invalid clip fails gracefully without crashing or breaking healthy slots
+    const auto bad_id = scene.add_node("MissingAudio", irige::scene::NodeType::AudioSource3D, scene.root_id());
+    auto* bad = scene.find_node(bad_id);
+    IRIGE_CHECK(bad != nullptr);
+    irige::scene::Scene::set_node_audio(*bad, "assets/audio/does_not_exist.wav");
+    IRIGE_CHECK(!engine.sync_node_source(*bad, (project_root / bad->audio.audio_path).string()));
+    IRIGE_CHECK(engine.is_node_failed(bad_id));
+    IRIGE_CHECK(!engine.is_node_loaded(bad_id));
+    IRIGE_CHECK(engine.loaded_source_count() == 2u);
+
+    // Autoplay + Pause + Resume + Stop lifecycle
+    engine.start_autoplay(scene);
+    IRIGE_CHECK(engine.is_node_playing(beacon->id));
+    IRIGE_CHECK(!engine.is_node_playing(amb_id));
+    IRIGE_CHECK(engine.play_node(amb_id));
+    IRIGE_CHECK(engine.playing_source_count() == 2u);
+
+    engine.pause_all();
+    IRIGE_CHECK(!engine.is_node_playing(beacon->id));
+    IRIGE_CHECK(!engine.is_node_playing(amb_id));
+    IRIGE_CHECK(engine.playing_source_count() == 0u);
+
+    engine.resume_all();
+    IRIGE_CHECK(engine.is_node_playing(beacon->id));
+    IRIGE_CHECK(engine.is_node_playing(amb_id));
+    IRIGE_CHECK(engine.playing_source_count() == 2u);
+
+    // 3D listener + source updates keep strictly zero C++ heap allocations
+    engine.set_master_volume(0.8f);
+    IRIGE_CHECK(std::abs(engine.master_volume() - 0.8f) < 1e-5f);
+    engine.set_muted(true);
+    IRIGE_CHECK(engine.is_muted());
+    engine.set_muted(false);
+
+    g_cpp_new_allocs.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < 8; ++i) {
+        engine.update(
+            scene,
+            glm::vec3{0.0f, 8.0f, 30.0f - static_cast<float>(i)},
+            glm::vec3{0.0f, 0.0f, -1.0f},
+            glm::vec3{0.0f, 1.0f, 0.0f});
+        engine.set_node_volume(beacon->id, 0.75f);
+    }
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
+
+    // Remove node + prune releases slot cleanly
+    IRIGE_CHECK(scene.remove_node(amb_id));
+    engine.prune_missing_nodes(scene);
+    IRIGE_CHECK(engine.loaded_source_count() == 1u);
+
+    engine.stop_all();
+    IRIGE_CHECK(engine.playing_source_count() == 0u);
+    engine.shutdown();
+    IRIGE_CHECK(!engine.is_initialized());
+
+    std::cout << "[PASS] test_audio_engine_null_backend\n";
+    return 0;
+}
+
 int test_engine_runtime_headless(
     const std::filesystem::path& exe_dir,
     const std::filesystem::path& project_root) {
@@ -1859,6 +2007,7 @@ int test_engine_runtime_headless(
     irige::editor::ConsoleLog console;
     irige::runtime::RuntimeHooks hooks{};
     hooks.user_data = &console;
+    hooks.force_null_audio = true;
     hooks.log = [](void* user, IrigeLogLevel level, const char* msg) noexcept {
         if (auto* log = static_cast<irige::editor::ConsoleLog*>(user); log && msg) {
             log->push(level, 0.0, msg, false);
@@ -1868,6 +2017,10 @@ int test_engine_runtime_headless(
     rt.setup_starter_scene();
     IRIGE_CHECK(irige_ecs_count(rt.ecs_world()) == 10000u);
     IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Stopped);
+    IRIGE_CHECK(rt.audio_engine().is_initialized());
+    IRIGE_CHECK(rt.audio_engine().is_null_backend());
+    IRIGE_CHECK(rt.audio_engine().is_node_loaded(rt.scene().beacon_audio_node_id()));
+    IRIGE_CHECK(!rt.audio_engine().is_node_playing(rt.scene().beacon_audio_node_id()));
 
     const glm::vec3 player_before = rt.scene().find_node(rt.scene().player_node_id())->transform.position;
     const float sun_before = rt.scene().sun().azimuth_rad;
@@ -1889,10 +2042,11 @@ int test_engine_runtime_headless(
     g_track_allocs.store(false, std::memory_order_relaxed);
     IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
 
-    // Enter Play mode headless, sprint forward, verify physics + ECS + scripts + profiler + zero allocs
+    // Enter Play mode headless, sprint forward, verify physics + ECS + Audio + scripts + profiler + zero allocs
     rt.enter_play_mode();
     IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Playing);
     IRIGE_CHECK(rt.is_follow_camera_active());
+    IRIGE_CHECK(rt.audio_engine().is_node_playing(rt.scene().beacon_audio_node_id()));
     rt.set_character_test_input(1.0f, 0.0f, true, false);
 
     // Warm 1 step, then track 6 steps
@@ -1913,18 +2067,51 @@ int test_engine_runtime_headless(
     IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
     IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::EcsStep).smoothed_ms > 0.0);
     IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Physics).smoothed_ms > 0.0);
+    IRIGE_CHECK(profiler.stats(irige::core::ProfilePass::Audio).smoothed_ms > 0.0);
 
     const glm::vec3 player_mid = rt.scene().find_node(rt.scene().player_node_id())->transform.position;
     IRIGE_CHECK(player_mid.z < player_before.z - 0.1f);
     IRIGE_CHECK(std::abs(rt.scene().sun().azimuth_rad - sun_before) > 0.01f);
 
-    // Pause & Stop restore state cleanly
+    // Pause & Stop lifecycle stops/pauses audio and restores pre-Play volume/transforms
     rt.toggle_pause_mode();
     IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Paused);
+    IRIGE_CHECK(!rt.audio_engine().is_node_playing(rt.scene().beacon_audio_node_id()));
     rt.stop_play_mode();
     IRIGE_CHECK(rt.simulation_state() == irige::runtime::SimulationState::Stopped);
+    IRIGE_CHECK(!rt.audio_engine().is_node_playing(rt.scene().beacon_audio_node_id()));
     IRIGE_CHECK(glm::length(rt.scene().find_node(rt.scene().player_node_id())->transform.position - player_before) < 1e-4f);
     IRIGE_CHECK(std::abs(rt.scene().sun().azimuth_rad - sun_before) < 1e-4f);
+
+    // Stage 8: Verify native script play_audio_node / set_audio_volume / stop_audio_node via IrigeEngineAPI
+    {
+        const auto script_audio_id = rt.scene().add_node(
+            "ScriptAudio", irige::scene::NodeType::AudioSource3D, rt.scene().root_id());
+        IRIGE_CHECK(script_audio_id != irige::scene::kInvalidNodeId);
+        auto* script_audio = rt.scene().find_node(script_audio_id);
+        IRIGE_CHECK(script_audio != nullptr);
+        irige::scene::Scene::set_node_audio(*script_audio, "assets/audio/ambient_pad.wav");
+        script_audio->audio.looping = true;
+        script_audio->audio.autoplay = false;
+        script_audio->audio.volume = 1.0f;
+        IRIGE_CHECK(rt.sync_audio_source(*script_audio));
+
+        irige::scene::Scene::set_node_script(*script_audio, "fixtures/irige_audio_script_fixture");
+        IRIGE_CHECK(rt.script_host().sync_node(
+            script_audio->id, script_audio->script_path, true, false, true));
+
+        rt.enter_play_mode();
+        IRIGE_CHECK(rt.audio_engine().is_node_playing(script_audio_id));
+        IRIGE_CHECK(std::abs(script_audio->audio.volume - 0.42f) < 1e-5f);
+
+        rt.stop_play_mode();
+        IRIGE_CHECK(!rt.audio_engine().is_node_playing(script_audio_id));
+        IRIGE_CHECK(std::abs(script_audio->audio.volume - 1.0f) < 1e-5f);
+
+        rt.script_host().unload_node(script_audio_id);
+        rt.scene().remove_node(script_audio_id);
+        rt.audio_engine().prune_missing_nodes(rt.scene());
+    }
 
     rt.shutdown();
     std::cout << "[PASS] test_engine_runtime_headless\n";
@@ -1953,9 +2140,10 @@ int main(int argc, char** argv) {
     if (test_viewport_picking() != 0) return 1;
     if (test_project_manager(project_root) != 0) return 1;
     if (test_physics_spatial_hash_and_character() != 0) return 1;
+    if (test_audio_engine_null_backend(project_root) != 0) return 1;
     if (test_engine_runtime_headless(exe_dir, project_root) != 0) return 1;
     if (test_rhi_fbo_and_editor(exe_dir, project_root) != 0) return 1;
 
-    std::cout << "ALL STAGE 7 TESTS PASSED\n";
+    std::cout << "ALL STAGE 8 TESTS PASSED\n";
     return 0;
 }
