@@ -128,6 +128,15 @@ Irige combines three layers where each language plays to its strengths:
 - **Character Auto-Blending, Inspector Controls & Script API (`src/runtime/`, `src/editor/panels/`, `include/irige/script_api.h`)**:
   - Upgraded `CharacterBody3D` to render `sample_character.glb` with automatic `Idle` <-> `Run` crossfade blending based on horizontal speed (with graceful capsule fallback when no model is assigned), `AnimationPlayer (Skeletal)` Inspector controls, `.irige` serialization, `ProjectManager` template copying, and `play_animation(ctx, node_id, clip_index, crossfade_sec)` on `IrigeEngineAPI`.
 
+### Stage 10 Editor-Free Standalone Runtime, Game Packager & Zero-Alloc Undo/Redo
+- **Editor-Free Standalone Player (`irige_runtime`, `src/runtime/runtime_main.cpp`)**:
+  - Split engine core, RHI, assets, animation, 3D audio, physics/ECS bindings, and scripting into a static `irige_runtime_lib` target completely free of ImGui, ImGuizmo, and editor UI code, linked by both `irige_engine` and `irige_runtime`.
+  - Added direct-to-backbuffer `RenderPipeline::render_backbuffer` skipping offscreen editor FBO creation (`use_offscreen_fbo = false`), launching directly into Play Mode from `./project.irige` (or `--project <dir>`) with `WASD`, `Shift` sprint, `Space` jump, locked mouse-look orbit, scroll zoom, `Tab` cursor unlock, `Esc` quit, `--width`, `--height`, `--fullscreen`, `--max-frames`, and `--null-audio` (`0` steady-state `operator new`).
+- **One-Click Game Exporter (`src/editor/game_exporter.*`, `Project -> Export Game...`)**:
+  - Packages `irige_runtime`, `project.irige`, `shaders/`, `assets/`, `.irige` scenes, and project-referenced native Rust/C++20 shared libraries (`*.so` / `*.dll`) into a self-contained runnable game directory, preserving executable permissions and reporting exported file counts and total size.
+- **Zero-Allocation Undo/Redo Stack (`src/editor/undo_stack.*`, `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`)**:
+  - Fixed-capacity `64`-entry circular `UndoStack` backed by pre-allocated `SceneSnapshot` entries (`0` heap allocations on push/undo/redo), coalescing continuous `ImGuizmo` and Inspector slider/drag/text edits cleanly, restoring transforms, node additions/removals, materials, terrain, swarm, audio, animation, and scripts, and clearing cleanly across scene/project switches.
+
 ## Prerequisites
 
 - **CMake** 3.20+
@@ -173,6 +182,13 @@ Optional flags:
 ./build/irige_engine --project /path/to/my_game
 ```
 
+### Launch Standalone Runtime (`irige_runtime`)
+```bash
+./build/irige_runtime --project . --width 1280 --height 720
+./build/irige_runtime --fullscreen --quality high
+./build/irige_runtime --project /path/to/exported_game --max-frames 300 --null-audio
+```
+
 ### Live Hot-Reload Workflow
 1. Launch the editor and open **Starter Project**, then click **Play** in the top toolbar (`SunLight` runs `rust_day_cycle` and `MainCamera` runs `cpp_camera_bob`).
 2. Edit either `examples/scripts/rust_day_cycle/src/lib.rs` or `examples/scripts/cpp_camera_bob/camera_bob.cpp`.
@@ -192,12 +208,13 @@ Optional flags:
 - `Scroll` (over **3D Viewport**) — Adjust camera FOV (`Stopped`) or spring-arm length (`Playing`)
 - `Left / Right Arrow` (`Stopped`, while Viewport fly active) — Rotate sun azimuth
 - `Ctrl + S` / `Ctrl + O` — Save / Open `.irige` scene
+- `Ctrl + Z` / `Ctrl + Y` (`Ctrl + Shift + Z`) — Undo / Redo (`Stopped` mode)
 - `F1` — Toggle wireframe / shaded rendering
 - `Ctrl + Q` — Quit editor
 
 ## Roadmap
-- **Stage 10:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and skeletal animation layers/IK.
-- **Stage 11:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
+- **Stage 11:** Cascaded shadow maps (CSM), frustum-clustered point/spot lighting, and skeletal animation layers/IK.
+- **Stage 12:** Vulkan RHI backend drop-in, multi-threaded command recording, and asynchronous asset streaming.
 
 ## License
 MIT — see [LICENSE](LICENSE).
