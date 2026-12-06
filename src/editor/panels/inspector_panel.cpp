@@ -56,7 +56,22 @@ const assets::GpuMeshModel* draw_model_assignment_controls(
     const assets::GpuMeshModel* model =
         ctx.pipeline ? ctx.pipeline->cached_model(node.model_cache_idx) : nullptr;
     if (!model) {
-        ImGui::TextColored(empty_col, "%s", empty_msg);
+        const assets::StreamStatus stream_st = ctx.pipeline
+            ? ctx.pipeline->node_streaming_status(node)
+            : assets::StreamStatus::Idle;
+        if (stream_st == assets::StreamStatus::Pending ||
+            stream_st == assets::StreamStatus::Decoded) {
+            ImGui::TextColored(theme::kAccentBlueHover, "[Streaming] Loading '%s'...", node.asset_path);
+        } else if (stream_st == assets::StreamStatus::Failed) {
+            char err_buf[256];
+            if (ctx.pipeline && ctx.pipeline->copy_node_streaming_error(node, err_buf, sizeof(err_buf))) {
+                ImGui::TextColored(theme::kErrorRed, "[Streaming Error] %s", err_buf);
+            } else {
+                ImGui::TextColored(theme::kErrorRed, "[Streaming Error] Failed to load model.");
+            }
+        } else {
+            ImGui::TextColored(empty_col, "%s", empty_msg);
+        }
     }
     return model;
 }

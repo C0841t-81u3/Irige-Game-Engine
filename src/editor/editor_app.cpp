@@ -143,6 +143,7 @@ bool EditorApp::init(
     pipe_desc.exe_dir = exe_dir_;
     pipe_desc.project_root = project_root_;
     pipe_desc.engine_root = engine_root_;
+    pipe_desc.texture_budget = rhi::make_texture_budget_for_preset(initial_quality);
     pipe_desc.log_user_data = this;
     pipe_desc.log_fn = &EditorApp::cb_log;
     if (!pipeline_.init(pipe_desc)) {
@@ -225,7 +226,7 @@ bool EditorApp::init(
         std::snprintf(buf, sizeof(buf), "[RHI/OpenGL45] GPU: %s (%s)", dev.renderer.c_str(), dev.vendor.c_str());
         log_message(IRIGE_LOG_INFO, buf);
     }
-    log_message(IRIGE_LOG_INFO, "[Editor] Stage 10 workspace ready (Standalone Runtime + Export + Zero-Alloc Undo/Redo + Skeletal Skinning).");
+    log_message(IRIGE_LOG_INFO, "[Editor] Stage 11 workspace ready (Async Asset Streaming + GPU Texture Compression + Mipmap VRAM Budget).");
     return true;
 }
 
@@ -904,6 +905,7 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
     }
 
     runtime_.flush_dirty_terrain();
+    pipeline_.pump_streaming_uploads(&runtime_, 1u);
     viewport_panel_.draw(ctx_);
 
     {

@@ -565,6 +565,63 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
                       voices_playing,
                       voices_loaded);
         ImGui::TextColored(theme::kTextMuted, "%s", hw_buf);
+
+        ImGui::Separator();
+        ImGui::TextColored(theme::kAccentBlueHover, "VRAM & Streaming");
+
+        rhi::TextureBudgetConfig cfg = ctx.pipeline->texture_budget();
+        const rhi::TextureCompressionCaps& caps = ctx.pipeline->compression_caps();
+        const rhi::TextureCompressionFormat active_fmt = ctx.pipeline->active_compression_format();
+
+        const std::size_t total_vram = ctx.pipeline->total_vram_bytes();
+        const std::size_t tex_vram = ctx.pipeline->texture_vram_bytes();
+        const double used_mb = static_cast<double>(total_vram) / (1024.0 * 1024.0);
+        const double tex_mb = static_cast<double>(tex_vram) / (1024.0 * 1024.0);
+        const double budget_mb = static_cast<double>(std::max<std::uint32_t>(1u, cfg.vram_budget_mb));
+        const float vram_frac = static_cast<float>(std::clamp(used_mb / budget_mb, 0.0, 1.0));
+        char vram_label[128];
+        std::snprintf(vram_label, sizeof(vram_label),
+                      "VRAM Used: %.2f / %u MB (Textures: %.2f MB)",
+                      used_mb, cfg.vram_budget_mb, tex_mb);
+        const ImVec4 vram_col = (vram_frac >= 0.95f) ? theme::kErrorRed
+                              : (vram_frac >= 0.75f) ? theme::kWarnAmber
+                                                     : ImVec4(0.28f, 0.72f, 0.46f, 0.92f);
+        draw_profiler_bar(vram_frac, vram_col, vram_label);
+
+        const char* fmt_name = rhi::texture_compression_format_name(active_fmt);
+        const char* hw_cap_name = rhi::texture_compression_format_name(caps.preferred);
+        char fmt_buf[96];
+        std::snprintf(fmt_buf, sizeof(fmt_buf), "Compression: %s (HW: %s)", fmt_name, hw_cap_name);
+        ImGui::TextUnformatted(fmt_buf);
+        ImGui::SameLine(0.0f, 16.0f);
+
+        bool comp_enabled = cfg.enable_compression;
+        if (ImGui::Checkbox("GPU Compression", &comp_enabled)) {
+            cfg.enable_compression = comp_enabled;
+            ctx.pipeline->set_texture_budget(cfg, true);
+        }
+
+        static const char* kTexQualityItems[] = {
+            "Low (+2 Mip, 512px)",
+            "Medium (+1 Mip, 1024px)",
+            "High (0 Mip, 2048px)",
+            "Ultra (0 Mip, 4096px)",
+        };
+        int tq_idx = static_cast<int>(cfg.quality);
+        ImGui::SetNextItemWidth(210.0f);
+        if (ImGui::Combo("Texture Quality (Mip Bias)", &tq_idx, kTexQualityItems, 4)) {
+            ctx.pipeline->set_texture_quality(static_cast<rhi::TextureQuality>(tq_idx));
+        }
+
+        const auto& streamer = ctx.pipeline->asset_streamer();
+        char stream_buf[160];
+        std::snprintf(stream_buf, sizeof(stream_buf),
+                      "Streaming: Pending: %zu  |  Uploaded: %zu  |  Cached Models: %zu / %zu",
+                      streamer.pending_count(),
+                      streamer.uploaded_count(),
+                      ctx.pipeline->cached_model_count(),
+                      rhi::RenderPipeline::kMaxModelAssets);
+        ImGui::TextColored(theme::kTextMuted, "%s", stream_buf);
     }
 }
 

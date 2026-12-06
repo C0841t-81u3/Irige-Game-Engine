@@ -102,12 +102,7 @@ struct EditorContext {
         if (!pipeline) {
             return false;
         }
-        const bool ok = pipeline->assign_node_model(node, raw_path);
-        if (runtime) {
-            runtime->mark_colliders_dirty();
-            runtime->sync_node_animation(node);
-        }
-        return ok;
+        return pipeline->request_node_model_async(node, raw_path, runtime);
     }
 
     /// Computes a terrain-grounded spawn position `distance` meters ahead of the active camera.
