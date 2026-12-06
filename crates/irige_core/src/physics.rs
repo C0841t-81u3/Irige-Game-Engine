@@ -1,7 +1,8 @@
 //! Spatial-Hash static OBB collision grid, CharacterBody3D move-and-slide controller,
 //! and collision-aware spring-arm raycasting for Irige Game Engine.
 
-use crate::{sanitize_terrain_args, sample_terrain_height_core, DEFAULT_OCTAVES};
+use crate::heightmap::IrigeHeightmap;
+use crate::{sample_terrain_height_core, sanitize_terrain_args, DEFAULT_OCTAVES};
 
 /// Fixed upper bound on static OBB colliders (`IRIGE_PHYSICS_MAX_COLLIDERS`).
 pub const IRIGE_PHYSICS_MAX_COLLIDERS: u32 = 1024;
@@ -109,6 +110,7 @@ pub struct IrigePhysicsWorld {
     entries_col: Vec<u16>,
     entries_next: Vec<i32>,
     large_colliders: Vec<u16>,
+    heightmap: IrigeHeightmap,
 }
 
 impl IrigePhysicsWorld {
@@ -121,6 +123,7 @@ impl IrigePhysicsWorld {
             entries_col: Vec::with_capacity(MAX_GRID_ENTRIES),
             entries_next: Vec::with_capacity(MAX_GRID_ENTRIES),
             large_colliders: Vec::with_capacity(cap),
+            heightmap: IrigeHeightmap::new(),
         }
     }
 
@@ -322,6 +325,42 @@ fn sample_terrain_height_and_normal(
     let h_u = sample_terrain_height_core(x, z + EPS, ws, mh, seed, octaves);
     let n = norm3_or([h_l - h_r, 2.0 * EPS, h_d - h_u], [0.0, 1.0, 0.0]);
     (h, n)
+}
+
+#[inline]
+fn query_terrain_height(
+    world: Option<&IrigePhysicsWorld>,
+    x: f32,
+    z: f32,
+    ws: f32,
+    mh: f32,
+    seed: u32,
+    octaves: u32,
+) -> f32 {
+    if let Some(pw) = world {
+        if pw.heightmap.matches(ws, mh, seed, octaves) {
+            return pw.heightmap.sample_height(x, z);
+        }
+    }
+    sample_terrain_height_core(x, z, ws, mh, seed, octaves)
+}
+
+#[inline]
+fn query_terrain_height_and_normal(
+    world: Option<&IrigePhysicsWorld>,
+    x: f32,
+    z: f32,
+    ws: f32,
+    mh: f32,
+    seed: u32,
+    octaves: u32,
+) -> (f32, [f32; 3]) {
+    if let Some(pw) = world {
+        if pw.heightmap.matches(ws, mh, seed, octaves) {
+            return pw.heightmap.sample_height_and_normal(x, z);
+        }
+    }
+    sample_terrain_height_and_normal(x, z, ws, mh, seed, octaves)
 }
 
 /// Evaluates exact closest point on line segment `a + t * (b - a)` to origin-centered AABB `[-half, +half]`.
@@ -565,7 +604,7 @@ pub(crate) fn step_character_internal(
 
     // If currently pressed against an overly steep slope, redirect uphill horizontal desire sideways/downhill
     if state.on_steep_slope != 0 && state.is_grounded == 0 {
-        let (_, n_cur) = sample_terrain_height_and_normal(state.position[0], state.position[2], ws, mh, tseed, toct);
+        let (_, n_cur) = query_terrain_height_and_normal(world, state.position[0], state.position[2], ws, mh, tseed, toct);
         let nxz_len = (n_cur[0] * n_cur[0] + n_cur[2] * n_cur[2]).sqrt();
         if nxz_len > 1e-4 {
             let nx = n_cur[0] / nxz_len;
@@ -651,7 +690,7 @@ pub(crate) fn step_character_internal(
     }
 
     // Capsule-vs-Terrain resolution + slope limit enforcement
-    let (h0, n_terr) = sample_terrain_height_and_normal(pos[0], pos[2], ws, mh, tseed, toct);
+    let (h0, n_terr) = query_terrain_height_and_normal(world, pos[0], pos[2], ws, mh, tseed, toct);
     let ny = n_terr[1].max(0.05);
     let support_y = h0 + radius * (1.0 / ny - 1.0);
     let sphere_center_y = pos[1] + radius;
@@ -682,7 +721,7 @@ pub(crate) fn step_character_internal(
             vel = sub3(vel, mul3(n_terr, vn));
         }
         // Check again if terrain push landed back on walkable ground
-        let (h_after, n_after) = sample_terrain_height_and_normal(pos[0], pos[2], ws, mh, tseed, toct);
+        let (h_after, n_after) = query_terrain_height_and_normal(world, pos[0], pos[2], ws, mh, tseed, toct);
         if n_after[1] >= slope_cos {
             let ny_a = n_after[1].max(0.05);
             let sup_a = h_after + radius * (1.0 / ny_a - 1.0);
@@ -798,14 +837,14 @@ pub(crate) fn raycast_spring_arm_internal(
     for step in 1..=TERRAIN_STEPS {
         let t = best_t * (step as f32 / TERRAIN_STEPS as f32);
         let pt = add3(origin, mul3(dir, t));
-        let th = sample_terrain_height_core(pt[0], pt[2], ws, mh, tseed, toct) + pad;
+        let th = query_terrain_height(world, pt[0], pt[2], ws, mh, tseed, toct) + pad;
         if pt[1] < th {
             let mut lo = prev_t;
             let mut hi = t;
             for _ in 0..5 {
                 let mid = 0.5 * (lo + hi);
                 let mp = add3(origin, mul3(dir, mid));
-                let mh_pt = sample_terrain_height_core(mp[0], mp[2], ws, mh, tseed, toct) + pad;
+                let mh_pt = query_terrain_height(world, mp[0], mp[2], ws, mh, tseed, toct) + pad;
                 if mp[1] < mh_pt {
                     hi = mid;
                 } else {
@@ -931,6 +970,25 @@ pub unsafe extern "C" fn irige_physics_add_obb_collider(
 pub unsafe extern "C" fn irige_physics_rebuild_grid(world: *mut IrigePhysicsWorld) {
     if let Some(w) = unsafe { world.as_mut() } {
         w.rebuild_grid();
+    }
+}
+
+/// Rebuilds/synchronizes the pre-baked `256x256` L2-cached heightmap inside `world`
+/// only when terrain parameters changed. Performs zero heap allocations.
+///
+/// # Safety
+/// If non-null, `world` must point to a valid `IrigePhysicsWorld`.
+#[no_mangle]
+pub unsafe extern "C" fn irige_physics_sync_heightmap(
+    world: *mut IrigePhysicsWorld,
+    terrain_world_size: f32,
+    terrain_max_height: f32,
+    terrain_seed: u32,
+    terrain_octaves: u32,
+) {
+    if let Some(w) = unsafe { world.as_mut() } {
+        w.heightmap
+            .sync(terrain_world_size, terrain_max_height, terrain_seed, terrain_octaves, None);
     }
 }
 
@@ -1180,6 +1238,37 @@ mod tests {
             let terr_hit = irige_physics_raycast_spring_arm(
                 core::ptr::null(), origin.as_ptr(), down_dir.as_ptr(), 8.0, 0.25, 360.0, 48.0, 1337, 4);
             assert!(terr_hit < 2.2);
+
+            irige_physics_destroy(pw);
+        }
+    }
+
+    #[test]
+    fn cached_heightmap_character_grounding_and_raycast_work_accurately() {
+        let pw = irige_physics_create(16);
+        assert!(!pw.is_null());
+        unsafe {
+            irige_physics_sync_heightmap(core::ptr::null_mut(), 360.0, 48.0, 1337, 4);
+            irige_physics_sync_heightmap(pw, 360.0, 48.0, 1337, 4);
+            assert!((&*pw).heightmap.matches(360.0, 48.0, 1337, 4));
+
+            let expected_h = (&*pw).heightmap.sample_height(14.5, -22.0);
+            let mut st = IrigeCharacterState {
+                position: [14.5, expected_h + 4.0, -22.0],
+                ..Default::default()
+            };
+            let inp = IrigeCharacterInput::default();
+            for _ in 0..90 {
+                irige_physics_step_character(pw, &inp, &mut st);
+            }
+            assert_eq!(st.is_grounded, 1);
+            assert!((st.position[1] - expected_h).abs() < 0.05);
+
+            let origin = [14.5f32, expected_h + 1.5, -22.0];
+            let down_dir = [0.0f32, -1.0, 0.0];
+            let hit = irige_physics_raycast_spring_arm(
+                pw, origin.as_ptr(), down_dir.as_ptr(), 8.0, 0.25, 360.0, 48.0, 1337, 4);
+            assert!(hit < 1.5 && hit >= 0.35);
 
             irige_physics_destroy(pw);
         }

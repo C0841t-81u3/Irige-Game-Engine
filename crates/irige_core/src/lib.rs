@@ -5,8 +5,12 @@
 
 use core::ffi::c_char;
 
+mod heightmap;
 mod physics;
+mod pool;
 pub use physics::*;
+use heightmap::IrigeHeightmap;
+use pool::{WorkerPool, CACHE_LINE_ENTITIES};
 
 /// Stable ABI revision matching `IRIGE_C_ABI_VERSION` in `include/irige/c_api.h`.
 pub const C_ABI_VERSION: u32 = 1;
@@ -108,6 +112,8 @@ pub struct IrigeEcsWorld {
     roughness: Vec<f32>,
     mesh_id: Vec<u32>,
     flags: Vec<u32>,
+    heightmap: IrigeHeightmap,
+    pool: Option<WorkerPool>,
 }
 
 impl IrigeEcsWorld {
@@ -130,6 +136,14 @@ impl IrigeEcsWorld {
             roughness: Vec::with_capacity(cap),
             mesh_id: Vec::with_capacity(cap),
             flags: Vec::with_capacity(cap),
+            heightmap: IrigeHeightmap::new(),
+            pool: None,
+        }
+    }
+
+    fn ensure_pool(&mut self) {
+        if self.pool.is_none() {
+            self.pool = Some(WorkerPool::new());
         }
     }
 
@@ -469,6 +483,7 @@ pub unsafe extern "C" fn irige_ecs_copy(dst: *mut IrigeEcsWorld, src: *const Iri
     dst_w.roughness.extend_from_slice(&src_w.roughness[..n]);
     dst_w.mesh_id.extend_from_slice(&src_w.mesh_id[..n]);
     dst_w.flags.extend_from_slice(&src_w.flags[..n]);
+    dst_w.heightmap.copy_from(&src_w.heightmap);
 }
 
 /// Returns the active entity count in `world` (`0` if null).
@@ -514,6 +529,11 @@ pub unsafe extern "C" fn irige_ecs_spawn_grid(
     w.terrain_octaves = oct;
 
     let count = (target_count as usize).min(w.capacity);
+    if count >= 512 {
+        w.ensure_pool();
+    }
+    w.heightmap.sync(ws, mh, tseed, oct, w.pool.as_ref());
+
     if count == 0 {
         return 0;
     }
@@ -548,7 +568,7 @@ pub unsafe extern "C" fn irige_ecs_spawn_grid(
 
         let px = (-half_spawn + (col as f32 + 0.5) * cell_x + jx).clamp(-half_spawn, half_spawn);
         let pz = (-half_spawn + (row as f32 + 0.5) * cell_z + jz).clamp(-half_spawn, half_spawn);
-        let py = sample_terrain_height_core(px, pz, ws, mh, tseed, oct);
+        let py = w.heightmap.sample_height(px, pz);
 
         let angle = hash_to_unit_f32(h2) * core::f32::consts::TAU;
         let speed = 2.8 + hash_to_unit_f32(h0.rotate_left(17)) * 6.4;
@@ -582,8 +602,120 @@ pub unsafe extern "C" fn irige_ecs_spawn_grid(
     count as u32
 }
 
-/// Steps all active entities in `world`, applies boundary steering, and grounds `pos_y`
-/// on the deterministic Rust terrain heightfield with zero heap allocations.
+struct PtrMutF32(*mut f32);
+unsafe impl Send for PtrMutF32 {}
+unsafe impl Sync for PtrMutF32 {}
+
+struct EcsStepCtx<'a> {
+    pos_x: PtrMutF32,
+    pos_y: PtrMutF32,
+    pos_z: PtrMutF32,
+    vel_x: PtrMutF32,
+    vel_z: PtrMutF32,
+    yaw: PtrMutF32,
+    flags: &'a [u32],
+    heightmap: &'a IrigeHeightmap,
+    step_dt: f32,
+    bound: f32,
+}
+
+fn step_ecs_chunk(ctx: &EcsStepCtx<'_>, start: usize, end: usize) {
+    let chunk_len = end - start;
+    // SAFETY: Caller / `WorkerPool` guarantees `[start, end)` ranges are strictly disjoint across
+    // all worker threads and strictly within `world.count <= capacity`.
+    let (px_s, py_s, pz_s, vx_s, vz_s, yaw_s) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(ctx.pos_x.0.add(start), chunk_len),
+            core::slice::from_raw_parts_mut(ctx.pos_y.0.add(start), chunk_len),
+            core::slice::from_raw_parts_mut(ctx.pos_z.0.add(start), chunk_len),
+            core::slice::from_raw_parts_mut(ctx.vel_x.0.add(start), chunk_len),
+            core::slice::from_raw_parts_mut(ctx.vel_z.0.add(start), chunk_len),
+            core::slice::from_raw_parts_mut(ctx.yaw.0.add(start), chunk_len),
+        )
+    };
+    let flags_s = &ctx.flags[start..end];
+    let step_dt = ctx.step_dt;
+    let bound = ctx.bound;
+
+    for i in 0..chunk_len {
+        if (flags_s[i] & ENTITY_FLAG_ACTIVE) == 0 {
+            continue;
+        }
+        let mut px = px_s[i];
+        let mut pz = pz_s[i];
+
+        if step_dt > 0.0 {
+            let mut vx = vx_s[i];
+            let mut vz = vz_s[i];
+            let mut bounced = false;
+
+            px += vx * step_dt;
+            pz += vz * step_dt;
+
+            if px > bound {
+                px = bound;
+                vx = -vx.abs();
+                bounced = true;
+            } else if px < -bound {
+                px = -bound;
+                vx = vx.abs();
+                bounced = true;
+            }
+
+            if pz > bound {
+                pz = bound;
+                vz = -vz.abs();
+                bounced = true;
+            } else if pz < -bound {
+                pz = -bound;
+                vz = vz.abs();
+                bounced = true;
+            }
+
+            px_s[i] = px;
+            pz_s[i] = pz;
+            if bounced {
+                vx_s[i] = vx;
+                vz_s[i] = vz;
+                yaw_s[i] = vx.atan2(vz);
+            }
+        }
+
+        py_s[i] = ctx.heightmap.sample_height(px, pz);
+    }
+}
+
+/// Rebuilds/synchronizes the pre-baked `256x256` L2-cached heightmap inside `world`
+/// only when terrain parameters changed. Performs zero heap allocations.
+///
+/// # Safety
+/// If `world` is non-null, it must be uniquely accessible and properly aligned.
+#[no_mangle]
+pub unsafe extern "C" fn irige_ecs_sync_heightmap(
+    world: *mut IrigeEcsWorld,
+    terrain_world_size: f32,
+    terrain_max_height: f32,
+    terrain_seed: u32,
+    terrain_octaves: u32,
+) {
+    let Some(w) = (unsafe { world.as_mut() }) else {
+        return;
+    };
+    let (ws, mh, tseed, oct) = sanitize_terrain_args(
+        terrain_world_size,
+        terrain_max_height,
+        terrain_seed,
+        terrain_octaves,
+    );
+    w.terrain_octaves = oct;
+    if w.capacity >= 512 {
+        w.ensure_pool();
+    }
+    w.heightmap.sync(ws, mh, tseed, oct, w.pool.as_ref());
+}
+
+/// Steps all active entities in `world` across parallel CPU chunks, applies boundary steering,
+/// and grounds `pos_y` using O(1) L2-cached bilinear heightmap lookup with zero heap allocations.
 ///
 /// # Safety
 /// If `world` is non-null, it must be uniquely accessible and properly aligned.
@@ -625,44 +757,28 @@ pub unsafe extern "C" fn irige_ecs_step(
     };
 
     let n = w.count;
-    for i in 0..n {
-        if (w.flags[i] & ENTITY_FLAG_ACTIVE) == 0 {
-            continue;
-        }
-        let mut px = w.pos_x[i];
-        let mut pz = w.pos_z[i];
+    if n >= 512 {
+        w.ensure_pool();
+    }
+    w.heightmap.sync(ws, mh, tseed, oct, w.pool.as_ref());
 
-        if step_dt > 0.0 {
-            let mut vx = w.vel_x[i];
-            let mut vz = w.vel_z[i];
+    let ctx = EcsStepCtx {
+        pos_x: PtrMutF32(w.pos_x.as_mut_ptr()),
+        pos_y: PtrMutF32(w.pos_y.as_mut_ptr()),
+        pos_z: PtrMutF32(w.pos_z.as_mut_ptr()),
+        vel_x: PtrMutF32(w.vel_x.as_mut_ptr()),
+        vel_z: PtrMutF32(w.vel_z.as_mut_ptr()),
+        yaw: PtrMutF32(w.yaw.as_mut_ptr()),
+        flags: &w.flags[..n],
+        heightmap: &w.heightmap,
+        step_dt,
+        bound,
+    };
 
-            px += vx * step_dt;
-            pz += vz * step_dt;
-
-            if px > bound {
-                px = bound;
-                vx = -vx.abs();
-            } else if px < -bound {
-                px = -bound;
-                vx = vx.abs();
-            }
-
-            if pz > bound {
-                pz = bound;
-                vz = -vz.abs();
-            } else if pz < -bound {
-                pz = -bound;
-                vz = vz.abs();
-            }
-
-            w.pos_x[i] = px;
-            w.pos_z[i] = pz;
-            w.vel_x[i] = vx;
-            w.vel_z[i] = vz;
-            w.yaw[i] = vx.atan2(vz);
-        }
-
-        w.pos_y[i] = sample_terrain_height_core(px, pz, ws, mh, tseed, oct);
+    if let Some(pool) = w.pool.as_ref() {
+        pool.parallel_for_aligned(n, CACHE_LINE_ENTITIES, 512, &ctx, step_ecs_chunk);
+    } else {
+        step_ecs_chunk(&ctx, 0, n);
     }
 }
 
@@ -958,12 +1074,133 @@ mod tests {
             for i in 0..r1.count {
                 assert!(r1.pos_x[i].abs() <= 150.0 + 1e-4);
                 assert!(r1.pos_z[i].abs() <= 150.0 + 1e-4);
+                let cached_y = r1.heightmap.sample_height(r1.pos_x[i], r1.pos_z[i]);
+                assert!((r1.pos_y[i] - cached_y).abs() < 1e-5);
                 let expected_y = irige_terrain_sample_height(r1.pos_x[i], r1.pos_z[i], &params);
-                assert!((r1.pos_y[i] - expected_y).abs() < 1e-4);
+                assert!((r1.pos_y[i] - expected_y).abs() < 0.75);
             }
 
             irige_ecs_destroy(w1);
             irige_ecs_destroy(w2);
+        }
+    }
+
+    #[test]
+    fn ecs_parallel_step_matches_sequential_deterministically_for_10k_entities() {
+        let w_par = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+        let w_seq = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+        unsafe {
+            let count = irige_ecs_spawn_grid(w_par, 10_000, 360.0, 48.0, DEFAULT_SEED, 4, 2026);
+            assert_eq!(count, 10_000);
+            irige_ecs_copy(w_seq, w_par);
+            // Force `w_seq` onto the single-threaded path to verify parallel bit-exact determinism
+            (&mut *w_seq).pool = None;
+
+            for _ in 0..16 {
+                irige_ecs_step(w_par, 1.0 / 60.0, 150.0, 1.25, 360.0, 48.0, DEFAULT_SEED);
+                // Keep `w_seq.pool = None` before stepping if len >= 512 would auto-create it:
+                // step directly with sequential helper after heightmap sync
+                let ws = &mut *w_seq;
+                ws.heightmap.sync(360.0, 48.0, DEFAULT_SEED, ws.terrain_octaves, None);
+                let seq_ctx = EcsStepCtx {
+                    pos_x: PtrMutF32(ws.pos_x.as_mut_ptr()),
+                    pos_y: PtrMutF32(ws.pos_y.as_mut_ptr()),
+                    pos_z: PtrMutF32(ws.pos_z.as_mut_ptr()),
+                    vel_x: PtrMutF32(ws.vel_x.as_mut_ptr()),
+                    vel_z: PtrMutF32(ws.vel_z.as_mut_ptr()),
+                    yaw: PtrMutF32(ws.yaw.as_mut_ptr()),
+                    flags: &ws.flags[..ws.count],
+                    heightmap: &ws.heightmap,
+                    step_dt: (1.0 / 60.0) * 1.25,
+                    bound: 150.0,
+                };
+                step_ecs_chunk(&seq_ctx, 0, ws.count);
+            }
+
+            let rp = &*w_par;
+            let rs = &*w_seq;
+            for i in 0..rp.count {
+                assert_eq!(rp.pos_x[i].to_bits(), rs.pos_x[i].to_bits());
+                assert_eq!(rp.pos_y[i].to_bits(), rs.pos_y[i].to_bits());
+                assert_eq!(rp.pos_z[i].to_bits(), rs.pos_z[i].to_bits());
+                assert_eq!(rp.vel_x[i].to_bits(), rs.vel_x[i].to_bits());
+                assert_eq!(rp.vel_z[i].to_bits(), rs.vel_z[i].to_bits());
+                assert_eq!(rp.yaw[i].to_bits(), rs.yaw[i].to_bits());
+            }
+
+            irige_ecs_destroy(w_par);
+            irige_ecs_destroy(w_seq);
+        }
+    }
+
+    #[test]
+    fn ecs_10k_cached_parallel_step_achieves_major_speedup_over_analytic_noise() {
+        let world = irige_ecs_create(IRIGE_ECS_MAX_ENTITIES);
+        unsafe {
+            assert_eq!(
+                irige_ecs_spawn_grid(world, 10_000, 360.0, 48.0, DEFAULT_SEED, 4, 2026),
+                10_000
+            );
+            irige_ecs_sync_heightmap(world, 360.0, 48.0, DEFAULT_SEED, 4);
+            // Warm up thread pool once
+            irige_ecs_step(world, 1.0 / 60.0, 150.0, 1.0, 360.0, 48.0, DEFAULT_SEED);
+
+            const BURSTS: usize = 5;
+            const STEPS_PER_BURST: usize = 10;
+
+            let mut best_cached = std::time::Duration::MAX;
+            for _ in 0..BURSTS {
+                let t0 = std::time::Instant::now();
+                for _ in 0..STEPS_PER_BURST {
+                    irige_ecs_step(world, 1.0 / 60.0, 150.0, 1.0, 360.0, 48.0, DEFAULT_SEED);
+                }
+                best_cached = best_cached.min(t0.elapsed());
+            }
+
+            let wref = &*world;
+            let mut sink = 0.0f32;
+            let mut best_analytic = std::time::Duration::MAX;
+            for _ in 0..BURSTS {
+                let t1 = std::time::Instant::now();
+                for _ in 0..STEPS_PER_BURST {
+                    for i in 0..wref.count {
+                        sink += sample_terrain_height_core(
+                            wref.pos_x[i],
+                            wref.pos_z[i],
+                            360.0,
+                            48.0,
+                            DEFAULT_SEED,
+                            4,
+                        );
+                    }
+                }
+                best_analytic = best_analytic.min(t1.elapsed());
+            }
+            assert!(sink.is_finite());
+
+            assert!(
+                best_cached * 4 < best_analytic,
+                "expected >=4x speedup from L2-cached heightmap + worker pool (cached={best_cached:?}, analytic={best_analytic:?})"
+            );
+
+            irige_ecs_destroy(world);
+        }
+    }
+
+    #[test]
+    fn ecs_sync_heightmap_handles_null_and_updates_when_seed_changes() {
+        unsafe {
+            irige_ecs_sync_heightmap(core::ptr::null_mut(), 360.0, 48.0, DEFAULT_SEED, 4);
+            let world = irige_ecs_create(64);
+            irige_ecs_spawn_grid(world, 32, 360.0, 48.0, DEFAULT_SEED, 4, 11);
+            let y_before = (&*world).pos_y[0];
+
+            irige_ecs_sync_heightmap(world, 360.0, 48.0, DEFAULT_SEED + 77, 4);
+            irige_ecs_step(world, 0.0, 150.0, 0.0, 360.0, 48.0, DEFAULT_SEED + 77);
+            let y_after = (&*world).pos_y[0];
+            assert!((y_after - y_before).abs() > 1e-3);
+
+            irige_ecs_destroy(world);
         }
     }
 

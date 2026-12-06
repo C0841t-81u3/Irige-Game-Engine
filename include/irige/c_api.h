@@ -137,6 +137,18 @@ uint32_t irige_ecs_spawn_grid(
     uint32_t spawn_seed);
 
 /**
+ * Rebuilds/synchronizes the pre-baked 256x256 L2-cached heightmap inside `world`
+ * only when terrain_world_size, terrain_max_height, terrain_seed, or terrain_octaves changed.
+ * Performs zero heap allocations. Safe no-op if world is NULL.
+ */
+void irige_ecs_sync_heightmap(
+    IrigeEcsWorld* world,
+    float terrain_world_size,
+    float terrain_max_height,
+    uint32_t terrain_seed,
+    uint32_t terrain_octaves);
+
+/**
  * Advances horizontal simulation, boundary steering, and terrain-height grounding in Rust
  * with zero heap allocations and zero per-entity FFI overhead.
  */
@@ -224,6 +236,18 @@ int irige_physics_add_obb_collider(
 
 /** Rebuilds the pre-allocated 2D Spatial Hash Grid in place with zero heap allocations. */
 void irige_physics_rebuild_grid(IrigePhysicsWorld* world);
+
+/**
+ * Rebuilds/synchronizes the pre-baked 256x256 L2-cached heightmap inside `world`
+ * only when terrain_world_size, terrain_max_height, terrain_seed, or terrain_octaves changed.
+ * Performs zero heap allocations. Safe no-op if world is NULL.
+ */
+void irige_physics_sync_heightmap(
+    IrigePhysicsWorld* world,
+    float terrain_world_size,
+    float terrain_max_height,
+    uint32_t terrain_seed,
+    uint32_t terrain_octaves);
 
 /**
  * Advances a CharacterBody3D capsule against deterministic Rust terrain height/slopes
