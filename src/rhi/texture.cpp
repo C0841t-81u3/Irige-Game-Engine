@@ -204,6 +204,16 @@ int shadow_resolution_for_preset(QualityPreset preset) noexcept {
     return 2048;
 }
 
+int shadow_pcf_radius_for_preset(QualityPreset preset) noexcept {
+    switch (preset) {
+        case QualityPreset::Low:    return 0;  // 1-tap hardware bilinear PCF
+        case QualityPreset::Medium: return 1;  // 3x3 PCF
+        case QualityPreset::High:   return 1;  // 3x3 PCF
+        case QualityPreset::Ultra:  return 2;  // 5x5 PCF
+    }
+    return 1;
+}
+
 Texture2D::~Texture2D() {
     destroy();
 }

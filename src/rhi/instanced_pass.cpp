@@ -40,15 +40,7 @@ bool InstancedPass::init(const std::string& vert_shader_path, const std::string&
         return false;
     }
 
-    u_view_proj_       = gl::GetUniformLocation(program_, "uViewProj");
-    u_light_view_proj_ = gl::GetUniformLocation(program_, "uLightViewProj");
-    u_shadow_map_      = gl::GetUniformLocation(program_, "uShadowMap");
-    u_camera_pos_      = gl::GetUniformLocation(program_, "uCameraPos");
-    u_sun_dir_         = gl::GetUniformLocation(program_, "uSunDir");
-    u_sun_color_       = gl::GetUniformLocation(program_, "uSunColor");
-    u_fog_density_     = gl::GetUniformLocation(program_, "uFogDensity");
-    u_shadow_enabled_  = gl::GetUniformLocation(program_, "uShadowEnabled");
-    u_shadow_bias_     = gl::GetUniformLocation(program_, "uShadowBias");
+    common_uniforms_ = query_pbr_frame_uniforms(program_);
 
     GLint raw_align = 256;
     if (gl::GetIntegerv) {
@@ -245,27 +237,7 @@ void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t act
 }
 
 void InstancedPass::bind_frame_uniforms(const FrameUniforms& frame) const noexcept {
-    gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
-    if (u_light_view_proj_ >= 0) {
-        gl::ProgramUniformMatrix4fv(program_, u_light_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.light_view_proj));
-    }
-    if (u_shadow_map_ >= 0 && gl::ProgramUniform1i) {
-        gl::ProgramUniform1i(program_, u_shadow_map_, 3);
-    }
-    if (frame.shadow_map_texture != 0 && gl::BindTextureUnit) {
-        gl::BindTextureUnit(3, frame.shadow_map_texture);
-    }
-    if (u_shadow_enabled_ >= 0) {
-        const float enabled = (frame.shadow_map_texture != 0 && frame.shadow_enabled > 0.5f) ? 1.0f : 0.0f;
-        gl::ProgramUniform1f(program_, u_shadow_enabled_, enabled);
-    }
-    if (u_shadow_bias_ >= 0) {
-        gl::ProgramUniform1f(program_, u_shadow_bias_, frame.shadow_bias);
-    }
-    gl::ProgramUniform3fv(program_, u_camera_pos_, 1, glm::value_ptr(frame.camera_pos));
-    gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
-    gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
-    gl::ProgramUniform1f(program_, u_fog_density_, frame.fog_density);
+    bind_pbr_frame_uniforms(program_, common_uniforms_, frame);
 }
 
 std::uint32_t InstancedPass::render(

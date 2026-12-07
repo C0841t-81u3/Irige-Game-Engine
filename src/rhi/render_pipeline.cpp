@@ -88,7 +88,24 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_skinned.vert"),
     };
     if (!shadow_pass_.init(shadow_paths, desc.initial_shadow_res)) {
-        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize directional shadow pass");
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize 3-cascade directional shadow pass");
+        shutdown();
+        return false;
+    }
+    set_shadow_pcf_radius(desc.initial_shadow_pcf_radius);
+
+    const std::string sky_vert = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/sky_atmosphere.vert");
+    const std::string sky_frag = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/sky_atmosphere.frag");
+    if (!sky_pass_.init(sky_vert, sky_frag)) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize atmospheric sky dome pass");
+        shutdown();
+        return false;
+    }
+
+    if (!ibl_pass_.init()) {
+        log_message(IRIGE_LOG_ERROR, "[RHI] Failed to initialize procedural PBR IBL LUT");
         shutdown();
         return false;
     }
@@ -156,7 +173,10 @@ void RenderPipeline::shutdown() noexcept {
     clear_model_cache();
     bone_palette_.shutdown();
     mesh_pass_.shutdown();
+    ibl_pass_.shutdown();
+    sky_pass_.shutdown();
     shadow_pass_.shutdown();
+    shadow_pcf_radius_ = 1;
     gpu_cull_pass_.shutdown();
     last_gpu_cull_entities_ = 0u;
     instanced_pass_.shutdown();

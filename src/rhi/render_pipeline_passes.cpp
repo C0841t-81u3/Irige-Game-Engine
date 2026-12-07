@@ -1,43 +1,16 @@
 #include "rhi/render_pipeline.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include "irige/c_api.h"
+#include "rhi/pbr_uniforms.hpp"
 #include "runtime/engine_runtime.hpp"
 
 namespace irige::rhi {
-
-namespace {
-
-void extract_frustum_planes(const glm::mat4& vp, float out_planes[24]) noexcept {
-    const glm::vec4 row0{vp[0][0], vp[1][0], vp[2][0], vp[3][0]};
-    const glm::vec4 row1{vp[0][1], vp[1][1], vp[2][1], vp[3][1]};
-    const glm::vec4 row2{vp[0][2], vp[1][2], vp[2][2], vp[3][2]};
-    const glm::vec4 row3{vp[0][3], vp[1][3], vp[2][3], vp[3][3]};
-
-    const glm::vec4 raw[6] = {
-        row3 + row0,  // Left
-        row3 - row0,  // Right
-        row3 + row1,  // Bottom
-        row3 - row1,  // Top
-        row3 + row2,  // Near
-        row3 - row2,  // Far
-    };
-
-    for (int i = 0; i < 6; ++i) {
-        const float len = glm::length(glm::vec3(raw[i]));
-        const glm::vec4 norm = (len > 1e-6f) ? (raw[i] / len) : glm::vec4{0.0f, 1.0f, 0.0f, 0.0f};
-        out_planes[i * 4 + 0] = norm.x;
-        out_planes[i * 4 + 1] = norm.y;
-        out_planes[i * 4 + 2] = norm.z;
-        out_planes[i * 4 + 3] = norm.w;
-    }
-}
-
-}  // namespace
 
 RenderStats RenderPipeline::render_frame(
     const runtime::EngineRuntime& runtime,
@@ -92,7 +65,9 @@ RenderStats RenderPipeline::render_to_target(
 
     auto& frame = frame_slot[0];
     const float aspect = static_cast<float>(safe_w) / static_cast<float>(safe_h);
-    frame.view_proj = camera.projection_matrix(aspect) * camera.view_matrix();
+    frame.view_matrix = camera.view_matrix();
+    frame.view_proj = camera.projection_matrix(aspect) * frame.view_matrix;
+    frame.inv_view_proj = glm::inverse(frame.view_proj);
 
     const scene::SceneNode* terrain_node = scene.find_node(scene.terrain_node_id());
     const bool terrain_active = !terrain_node || terrain_node->active;
@@ -105,6 +80,12 @@ RenderStats RenderPipeline::render_to_target(
     const bool sun_active = !sun_node || sun_node->active;
     frame.sun_color = sun_active ? sun_cfg.hdr_radiance() : glm::vec3(0.0f);
     frame.fog_density = sun_cfg.fog_density;
+    frame.sky_turbidity = sun_cfg.sky_turbidity;
+    frame.atmosphere_density = sun_cfg.atmosphere_density;
+    frame.ibl_intensity = sun_cfg.ibl_intensity;
+    frame.brdf_lut_texture = ibl_pass_.is_valid() ? ibl_pass_.brdf_lut_texture() : 0u;
+    frame.shadow_pcf_radius = shadow_pcf_radius_;
+    frame.debug_cascades = sun_cfg.debug_cascades ? 1.0f : 0.0f;
 
     const scene::SceneNode* swarm_node = scene.find_node(scene.swarm_node_id());
     const bool swarm_active = !swarm_node || swarm_node->active;
@@ -136,9 +117,6 @@ RenderStats RenderPipeline::render_to_target(
             }
         }
     }
-
-    std::uint32_t visible_entities = 0u;
-    std::uint32_t draw_calls = 0u;
 
     // Pack active fallback CharacterBody3D capsules (when no glTF model is assigned)
     std::span<IrigeInstanceData> char_color_instances;
@@ -187,117 +165,24 @@ RenderStats RenderPipeline::render_to_target(
         }
     }
 
-    // 1. Directional Shadow Map Pass (texel-snapped orthographic projection)
-    if (shadow_pass_.is_valid()) {
-        shadow_pass_.resize(static_cast<int>(sun_cfg.shadow_resolution));
+    // 1. 3-Cascade Directional Shadow Map Pass (texel-snapped practical splits)
+    std::uint32_t draw_calls = render_shadow_cascades(
+        runtime,
+        frame_arena,
+        profiler,
+        frame,
+        aspect,
+        sun_active,
+        terrain_active,
+        swarm_drawable,
+        use_gpu_cull,
+        total_entities,
+        raw_gpu_count,
+        std::span<const IrigeInstanceData>{char_shadow_instances.data(), char_shadow_count},
+        char_cmd_scratch);
 
-        glm::vec3 cam_fwd_xz{camera.forward().x, 0.0f, camera.forward().z};
-        if (glm::dot(cam_fwd_xz, cam_fwd_xz) > 1e-4f) {
-            cam_fwd_xz = glm::normalize(cam_fwd_xz);
-        } else {
-            cam_fwd_xz = glm::vec3{0.0f, 0.0f, -1.0f};
-        }
-        const glm::vec3 shadow_focus = camera.position + cam_fwd_xz * (sun_cfg.shadow_radius * 0.45f);
-        frame.light_view_proj = shadow_pass_.compute_light_view_proj(
-            frame.sun_dir, shadow_focus, sun_cfg.shadow_radius);
-        frame.shadow_map_texture = shadow_pass_.depth_texture();
-        frame.shadow_enabled = (sun_active && sun_cfg.cast_shadows) ? 1.0f : 0.0f;
-        frame.shadow_bias = sun_cfg.shadow_bias;
-
-        if (sun_active && sun_cfg.cast_shadows) {
-            std::span<IrigeInstanceData> shadow_inst_staging;
-            std::span<DrawElementsIndirectCommand> shadow_cmds;
-            std::array<IrigeDrawBucket, InstancedPass::kMeshBuckets> shadow_buckets{};
-            std::uint32_t shadow_vis = 0u;
-            GpuCullDispatch shadow_gpu{};
-
-            if (swarm_drawable) {
-                float light_planes[24]{};
-                extract_frustum_planes(frame.light_view_proj, light_planes);
-                if (use_gpu_cull && raw_gpu_count > 0u) {
-                    core::ScopedProfilePass gpu_shadow(profiler, core::ProfilePass::GpuCull);
-                    shadow_gpu = gpu_cull_pass_.dispatch(
-                        mesh_library_,
-                        raw_gpu_count,
-                        light_planes,
-                        true,
-                        frame.camera_pos,
-                        swarm_cfg.lod1_distance,
-                        swarm_cfg.lod2_distance,
-                        false);
-                } else if (!use_gpu_cull) {
-                    core::ScopedProfilePass cull_shadow(profiler, core::ProfilePass::CullAndPack);
-                    shadow_inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
-                    shadow_cmds = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
-                    if (!shadow_inst_staging.empty() && !shadow_cmds.empty()) {
-                        shadow_vis = irige_ecs_cull_and_pack(
-                            ecs_world,
-                            light_planes,
-                            1u,
-                            shadow_inst_staging.data(),
-                            static_cast<std::uint32_t>(shadow_inst_staging.size()),
-                            shadow_buckets.data(),
-                            static_cast<std::uint32_t>(shadow_buckets.size()));
-                    }
-                }
-            }
-
-            {
-                core::ScopedProfilePass shadow_scope(profiler, core::ProfilePass::ShadowPass);
-                shadow_pass_.begin(frame.light_view_proj);
-                if (terrain_active) {
-                    shadow_pass_.draw_terrain(*active_renderer_, frame.model);
-                    ++draw_calls;
-                }
-                if (shadow_gpu.valid) {
-                    draw_calls += shadow_pass_.draw_instanced_external_indirect(
-                        instanced_pass_,
-                        mesh_library_,
-                        shadow_gpu.out_ssbo,
-                        shadow_gpu.out_offset,
-                        shadow_gpu.out_size,
-                        shadow_gpu.indirect_buf,
-                        shadow_gpu.indirect_offset,
-                        GpuCullPass::kBuckets);
-                } else if (shadow_vis > 0 && !shadow_inst_staging.empty() && !shadow_cmds.empty()) {
-                    draw_calls += shadow_pass_.draw_instanced(
-                        instanced_pass_,
-                        mesh_library_,
-                        std::span<const IrigeInstanceData>{shadow_inst_staging.data(), shadow_vis},
-                        shadow_buckets,
-                        shadow_cmds);
-                }
-                for (const auto& node : scene.nodes()) {
-                    if (!node.active || !node.cast_shadows ||
-                        (node.type != scene::NodeType::MeshInstance &&
-                         node.type != scene::NodeType::CharacterBody3D)) {
-                        continue;
-                    }
-                    if (const assets::GpuMeshModel* model = cached_model(node.model_cache_idx)) {
-                        const std::span<const glm::mat4> skin_mats = model->is_skinned()
-                            ? runtime.node_skin_matrices(node.id)
-                            : std::span<const glm::mat4>{};
-                        draw_calls += shadow_pass_.draw_model(
-                            *model,
-                            scene.world_matrix(node.id),
-                            model->is_skinned() ? &bone_palette_ : nullptr,
-                            skin_mats);
-                    }
-                }
-                if (char_shadow_count > 0u && !char_cmd_scratch.empty()) {
-                    draw_calls += shadow_pass_.draw_instanced_submesh(
-                        instanced_pass_,
-                        mesh_library_,
-                        0u,
-                        std::span<const IrigeInstanceData>{char_shadow_instances.data(), char_shadow_count},
-                        char_cmd_scratch);
-                }
-                shadow_pass_.end();
-            }
-        }
-    }
-
-    // 2. Main Camera Frustum Cull & LOD Compaction for Instanced Entities (GPU Compute default / CPU fallback)
+    // 2. Main Camera Frustum Cull & LOD Compaction for Instanced Entities
+    std::uint32_t visible_entities = 0u;
     std::span<IrigeInstanceData> inst_staging;
     std::span<DrawElementsIndirectCommand> cmd_staging;
     std::array<IrigeDrawBucket, InstancedPass::kMeshBuckets> buckets{};
@@ -337,18 +222,17 @@ RenderStats RenderPipeline::render_to_target(
         }
     }
 
-    // 3. Color PBR Render Pass (offscreen FBO for Editor or direct backbuffer for Standalone)
+    // 3. Color PBR + Procedural Sky Dome Render Pass
     {
         core::ScopedProfilePass color_scope(profiler, core::ProfilePass::ColorPass);
         if (to_backbuffer) {
             active_renderer_->begin_backbuffer_pass(safe_w, safe_h);
-            active_renderer_->resize(safe_w, safe_h);
-            active_renderer_->begin_frame();
         } else {
             viewport_fbo_.bind();
-            active_renderer_->resize(safe_w, safe_h);
-            active_renderer_->begin_frame();
         }
+        active_renderer_->resize(safe_w, safe_h);
+        active_renderer_->begin_frame();
+
         if (terrain_active) {
             active_renderer_->draw_terrain(frame);
             ++draw_calls;
@@ -401,6 +285,13 @@ RenderStats RenderPipeline::render_to_target(
                 0u,
                 std::span<const IrigeInstanceData>{char_color_instances.data(), char_color_count},
                 char_cmd_scratch);
+        }
+        if (sky_pass_.is_valid()) {
+            sky_pass_.draw(frame);
+            if (wireframe_) {
+                active_renderer_->set_wireframe(true);
+            }
+            ++draw_calls;
         }
         if (!to_backbuffer) {
             viewport_fbo_.unbind();

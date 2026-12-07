@@ -48,7 +48,7 @@ public:
     static constexpr std::size_t kBuckets = MeshLibrary::kTotalSubmeshes;
     static constexpr std::size_t kMaxEntities = IRIGE_ECS_MAX_ENTITIES;
     static constexpr std::size_t kUploadRingFrames = 3u;
-    static constexpr std::size_t kDispatchRingSlots = 6u;
+    static constexpr std::size_t kDispatchRingSlots = 12u;  // 3 frames * (3 CSM cascades + 1 color pass)
 
     GpuCullPass() = default;
     ~GpuCullPass();

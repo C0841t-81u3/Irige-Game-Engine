@@ -7,6 +7,7 @@
 
 #include "assets/gltf_importer.hpp"
 #include "rhi/bone_palette_buffer.hpp"
+#include "rhi/pbr_uniforms.hpp"
 #include "rhi/renderer.hpp"
 #include "rhi/texture.hpp"
 
@@ -55,20 +56,12 @@ public:
 private:
     struct ProgramState {
         std::uint32_t handle{0};
-        int u_view_proj{-1};
+        PbrFrameUniformLocations common{};
         int u_model{-1};
         int u_normal_matrix{-1};
-        int u_light_view_proj{-1};
         int u_albedo_map{-1};
         int u_normal_map{-1};
         int u_mr_map{-1};
-        int u_shadow_map{-1};
-        int u_camera_pos{-1};
-        int u_sun_dir{-1};
-        int u_sun_color{-1};
-        int u_fog_density{-1};
-        int u_shadow_enabled{-1};
-        int u_shadow_bias{-1};
         int u_albedo_tint{-1};
         int u_metallic_factor{-1};
         int u_roughness_factor{-1};
