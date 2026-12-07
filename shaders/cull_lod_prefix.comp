@@ -1,0 +1,64 @@
+#version 450 core
+
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+struct SubMeshMeta {
+    uint count;
+    uint firstIndex;
+    int baseVertex;
+    uint pad;
+};
+
+struct DrawCommand {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    int baseVertex;
+    uint baseInstance;
+};
+
+layout(std430, binding = 2) buffer BucketStateBuffer {
+    uint bucket_counts[16];
+    uint bucket_bases[16];
+};
+
+layout(std430, binding = 3) readonly buffer SubMeshMetaBuffer {
+    SubMeshMeta submeshes[9];
+};
+
+layout(std430, binding = 4) writeonly buffer CommandBuffer {
+    DrawCommand commands[9];
+};
+
+shared uint s_counts[9];
+shared uint s_bases[9];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    if (tid < 9u) {
+        s_counts[tid] = bucket_counts[tid];
+    }
+    barrier();
+
+    if (tid == 0u) {
+        uint running = 0u;
+        for (uint b = 0u; b < 9u; ++b) {
+            s_bases[b] = running;
+            running += s_counts[b];
+        }
+    }
+    barrier();
+
+    if (tid < 9u) {
+        uint base_offset = s_bases[tid];
+        uint inst_count = s_counts[tid];
+        bucket_bases[tid] = base_offset;
+
+        SubMeshMeta meta = submeshes[tid];
+        commands[tid].count = meta.count;
+        commands[tid].instanceCount = inst_count;
+        commands[tid].firstIndex = meta.firstIndex;
+        commands[tid].baseVertex = meta.baseVertex;
+        commands[tid].baseInstance = base_offset;
+    }
+}

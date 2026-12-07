@@ -30,10 +30,11 @@ class InstancedPass {
 public:
     static constexpr std::size_t kMaxInstances = IRIGE_ECS_MAX_ENTITIES;
     static constexpr std::size_t kMeshBuckets = IRIGE_ECS_MESH_COUNT;
+    static constexpr std::size_t kTotalBuckets = MeshLibrary::kTotalSubmeshes;
     static constexpr std::size_t kRingFrames = 3u;
     static constexpr std::size_t kMaxBatchesPerFrame = 8u;
     static constexpr std::size_t kMaxFrameInstances = kMaxInstances * 2u + 512u;
-    static constexpr std::size_t kMaxFrameCommands = kMeshBuckets * kMaxBatchesPerFrame;
+    static constexpr std::size_t kMaxFrameCommands = kTotalBuckets * kMaxBatchesPerFrame;
 
     InstancedPass() = default;
     ~InstancedPass();
@@ -62,6 +63,17 @@ public:
     /// call at the active indirect command offset using the already-bound shader program.
     void dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept;
 
+    /// Binds caller-supplied GPU SSBO + indirect command buffer (e.g. `GpuCullPass`) and issues 1
+    /// `glMultiDrawElementsIndirect` call using the already-bound shader program.
+    void dispatch_external_indirect(
+        const MeshLibrary& meshes,
+        std::uint32_t ssbo_buf,
+        std::size_t ssbo_offset,
+        std::size_t ssbo_size,
+        std::uint32_t indirect_buf,
+        std::size_t indirect_offset,
+        std::size_t cmd_count) const noexcept;
+
     /// Uploads only the visible packed instances into the next ring slot and issues 1 `glMultiDrawElementsIndirect` call.
     /// Returns the number of draw calls submitted (0 if no visible instances, 1 otherwise).
     std::uint32_t render(
@@ -70,6 +82,17 @@ public:
         std::span<const IrigeInstanceData> visible_instances,
         std::span<const IrigeDrawBucket> buckets,
         std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept;
+
+    /// Renders pre-culled GPU SSBO + GPU-generated indirect draw commands in 1 `glMultiDrawElementsIndirect` call.
+    std::uint32_t render_external_indirect(
+        const FrameUniforms& frame,
+        const MeshLibrary& meshes,
+        std::uint32_t ssbo_buf,
+        std::size_t ssbo_offset,
+        std::size_t ssbo_size,
+        std::uint32_t indirect_buf,
+        std::size_t indirect_offset,
+        std::size_t cmd_count) noexcept;
 
     /// Convenience helper rendering instances targeting a single procedural megabuffer submesh
     /// (used e.g. for `CharacterBody3D` capsules with zero extra shaders or heap allocations).
@@ -92,6 +115,8 @@ public:
     [[nodiscard]] std::size_t current_indirect_offset() const noexcept { return active_indirect_offset_; }
 
 private:
+    void bind_frame_uniforms(const FrameUniforms& frame) const noexcept;
+
     std::uint32_t program_{0};
     std::uint32_t ssbo_{0};
     std::uint32_t indirect_buf_{0};

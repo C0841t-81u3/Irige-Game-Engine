@@ -465,6 +465,7 @@ std::size_t RenderPipeline::total_vram_bytes() const noexcept {
     total += viewport_fbo_.vram_bytes();
     total += shadow_pass_.vram_bytes();
     total += instanced_pass_.vram_bytes();
+    total += gpu_cull_pass_.vram_bytes();
     total += mesh_library_.vram_bytes();
     total += bone_palette_.vram_bytes();
     total += mesh_pass_.vram_bytes();

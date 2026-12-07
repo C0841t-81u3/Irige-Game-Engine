@@ -135,23 +135,29 @@ std::size_t InstancedPass::upload_batch(
     std::span<const IrigeDrawBucket> buckets,
     std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
     if (ssbo_ == 0 || indirect_buf_ == 0 || !meshes.is_valid() ||
-        visible_instances.empty() || cmd_scratch.size() < kMeshBuckets) {
+        visible_instances.empty() || buckets.empty()) {
+        return 0;
+    }
+
+    const bool multi_lod = buckets.size() >= kTotalBuckets;
+    const std::size_t bucket_limit = multi_lod ? kTotalBuckets : std::min(buckets.size(), kMeshBuckets);
+    if (cmd_scratch.size() < bucket_limit) {
         return 0;
     }
 
     const std::size_t upload_count = std::min(visible_instances.size(), kMaxInstances);
-    const std::size_t bucket_limit = std::min(buckets.size(), kMeshBuckets);
-
     std::size_t active_cmds = 0;
     for (std::size_t m = 0; m < bucket_limit; ++m) {
         const auto& bucket = buckets[m];
-        const auto& sub = meshes.submesh(m);
-        if (bucket.instance_count == 0 || sub.index_count == 0) {
+        const auto& sub = multi_lod ? meshes.submesh_slot(m) : meshes.submesh(m, 0u);
+        if (bucket.instance_count == 0 || sub.index_count == 0 || bucket.base_instance >= upload_count) {
             continue;
         }
+        const std::uint32_t clamped_count = static_cast<std::uint32_t>(
+            std::min<std::size_t>(bucket.instance_count, upload_count - bucket.base_instance));
         cmd_scratch[active_cmds++] = DrawElementsIndirectCommand{
             sub.index_count,
-            bucket.instance_count,
+            clamped_count,
             sub.first_index,
             sub.base_vertex,
             bucket.base_instance,
@@ -195,24 +201,31 @@ std::size_t InstancedPass::upload_batch(
     return active_cmds;
 }
 
-void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept {
-    if (active_cmds == 0 || !meshes.is_valid() || ssbo_ == 0 || indirect_buf_ == 0 || active_ssbo_size_ == 0u) {
+void InstancedPass::dispatch_external_indirect(
+    const MeshLibrary& meshes,
+    std::uint32_t ssbo_buf,
+    std::size_t ssbo_offset,
+    std::size_t ssbo_size,
+    std::uint32_t indirect_buf,
+    std::size_t indirect_offset,
+    std::size_t cmd_count) const noexcept {
+    if (cmd_count == 0 || !meshes.is_valid() || ssbo_buf == 0 || indirect_buf == 0 || ssbo_size == 0u) {
         return;
     }
     gl::BindBufferRange(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        ssbo_,
-        static_cast<GLintptr>(active_ssbo_offset_),
-        static_cast<GLsizeiptr>(active_ssbo_size_));
+        ssbo_buf,
+        static_cast<GLintptr>(ssbo_offset),
+        static_cast<GLsizeiptr>(ssbo_size));
     gl::BindVertexArray(meshes.vao());
-    gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_);
+    gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf);
 
     gl::MultiDrawElementsIndirect(
         GL_TRIANGLES,
         GL_UNSIGNED_INT,
-        reinterpret_cast<const void*>(static_cast<std::uintptr_t>(active_indirect_offset_)),
-        static_cast<GLsizei>(active_cmds),
+        reinterpret_cast<const void*>(static_cast<std::uintptr_t>(indirect_offset)),
+        static_cast<GLsizei>(cmd_count),
         0);
 
     gl::BindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
@@ -220,20 +233,18 @@ void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t act
     gl::BindVertexArray(0);
 }
 
-std::uint32_t InstancedPass::render(
-    const FrameUniforms& frame,
-    const MeshLibrary& meshes,
-    std::span<const IrigeInstanceData> visible_instances,
-    std::span<const IrigeDrawBucket> buckets,
-    std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
-    if (!is_valid()) {
-        return 0;
-    }
-    const std::size_t active_cmds = upload_batch(meshes, visible_instances, buckets, cmd_scratch);
-    if (active_cmds == 0) {
-        return 0;
-    }
+void InstancedPass::dispatch_indirect(const MeshLibrary& meshes, std::size_t active_cmds) const noexcept {
+    dispatch_external_indirect(
+        meshes,
+        ssbo_,
+        active_ssbo_offset_,
+        active_ssbo_size_,
+        indirect_buf_,
+        active_indirect_offset_,
+        active_cmds);
+}
 
+void InstancedPass::bind_frame_uniforms(const FrameUniforms& frame) const noexcept {
     gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
     if (u_light_view_proj_ >= 0) {
         gl::ProgramUniformMatrix4fv(program_, u_light_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.light_view_proj));
@@ -255,9 +266,51 @@ std::uint32_t InstancedPass::render(
     gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
     gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
     gl::ProgramUniform1f(program_, u_fog_density_, frame.fog_density);
+}
 
+std::uint32_t InstancedPass::render(
+    const FrameUniforms& frame,
+    const MeshLibrary& meshes,
+    std::span<const IrigeInstanceData> visible_instances,
+    std::span<const IrigeDrawBucket> buckets,
+    std::span<DrawElementsIndirectCommand> cmd_scratch) noexcept {
+    if (!is_valid()) {
+        return 0;
+    }
+    const std::size_t active_cmds = upload_batch(meshes, visible_instances, buckets, cmd_scratch);
+    if (active_cmds == 0) {
+        return 0;
+    }
+
+    bind_frame_uniforms(frame);
     gl::UseProgram(program_);
     dispatch_indirect(meshes, active_cmds);
+    gl::UseProgram(0);
+    return 1u;
+}
+
+std::uint32_t InstancedPass::render_external_indirect(
+    const FrameUniforms& frame,
+    const MeshLibrary& meshes,
+    std::uint32_t ssbo_buf,
+    std::size_t ssbo_offset,
+    std::size_t ssbo_size,
+    std::uint32_t indirect_buf,
+    std::size_t indirect_offset,
+    std::size_t cmd_count) noexcept {
+    if (!is_valid() || cmd_count == 0u || ssbo_buf == 0u || indirect_buf == 0u || ssbo_size == 0u) {
+        return 0u;
+    }
+    bind_frame_uniforms(frame);
+    gl::UseProgram(program_);
+    dispatch_external_indirect(
+        meshes,
+        ssbo_buf,
+        ssbo_offset,
+        ssbo_size,
+        indirect_buf,
+        indirect_offset,
+        cmd_count);
     gl::UseProgram(0);
     return 1u;
 }

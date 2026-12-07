@@ -132,6 +132,9 @@ struct TerrainSettings {
 struct SwarmSettings {
     std::uint32_t entity_count{10000u};
     bool frustum_culling{true};
+    bool use_gpu_culling{true};
+    float lod1_distance{45.0f};
+    float lod2_distance{110.0f};
     float sim_speed{1.0f};
     std::uint32_t spawn_seed{2026u};
 };

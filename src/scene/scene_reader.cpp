@@ -275,6 +275,15 @@ bool SceneSerializer::deserialize_from_string(
                 if (ok) sw.entity_count = std::min<std::uint32_t>(cnt, IRIGE_ECS_MAX_ENTITIES);
             }
             else if (key == "frustum_culling") ok = parse_bool_val(val, sw.frustum_culling);
+            else if (key == "use_gpu_culling") ok = parse_bool_val(val, sw.use_gpu_culling);
+            else if (key == "lod1_distance") {
+                ok = parse_float_val(val, sw.lod1_distance);
+                if (ok) sw.lod1_distance = std::max(1.0f, sw.lod1_distance);
+            }
+            else if (key == "lod2_distance") {
+                ok = parse_float_val(val, sw.lod2_distance);
+                if (ok) sw.lod2_distance = std::max(sw.lod1_distance, sw.lod2_distance);
+            }
             else if (key == "sim_speed") ok = parse_float_val(val, sw.sim_speed);
             else if (key == "spawn_seed") ok = parse_u32_val(val, sw.spawn_seed);
         } else if (section == SectionKind::Node) {

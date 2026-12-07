@@ -31,6 +31,7 @@ void (APIENTRY *BindBufferBase)(GLenum, GLuint, GLuint) = nullptr;
 void (APIENTRY *BindBufferRange)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr) = nullptr;
 void (APIENTRY *NamedBufferStorage)(GLuint, GLsizeiptr, const void*, GLbitfield) = nullptr;
 void (APIENTRY *NamedBufferSubData)(GLuint, GLintptr, GLsizeiptr, const void*) = nullptr;
+void (APIENTRY *GetNamedBufferSubData)(GLuint, GLintptr, GLsizeiptr, void*) = nullptr;
 void (APIENTRY *VertexArrayVertexBuffer)(GLuint, GLuint, GLuint, GLsizeiptr, GLsizei) = nullptr;
 void (APIENTRY *VertexArrayElementBuffer)(GLuint, GLuint) = nullptr;
 void (APIENTRY *EnableVertexArrayAttrib)(GLuint, GLuint) = nullptr;
@@ -81,8 +82,14 @@ void (APIENTRY *ProgramUniform4fv)(GLuint, GLint, GLsizei, const GLfloat*) = nul
 void (APIENTRY *ProgramUniform3fv)(GLuint, GLint, GLsizei, const GLfloat*) = nullptr;
 void (APIENTRY *ProgramUniform1f)(GLuint, GLint, GLfloat) = nullptr;
 void (APIENTRY *ProgramUniform1i)(GLuint, GLint, GLint) = nullptr;
+void (APIENTRY *ProgramUniform1ui)(GLuint, GLint, GLuint) = nullptr;
 void (APIENTRY *DrawElements)(GLenum, GLsizei, GLenum, const void*) = nullptr;
 void (APIENTRY *MultiDrawElementsIndirect)(GLenum, GLenum, const void*, GLsizei, GLsizei) = nullptr;
+void (APIENTRY *DispatchCompute)(GLuint, GLuint, GLuint) = nullptr;
+void (APIENTRY *MemoryBarrier)(GLbitfield) = nullptr;
+GLsync (APIENTRY *FenceSync)(GLenum, GLbitfield) = nullptr;
+GLenum (APIENTRY *ClientWaitSync)(GLsync, GLbitfield, GLuint64) = nullptr;
+void (APIENTRY *DeleteSync)(GLsync) = nullptr;
 
 namespace {
 
@@ -134,6 +141,7 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, BindBufferRange, "glBindBufferRange");
     ok &= load_fn(loader, NamedBufferStorage, "glNamedBufferStorage");
     ok &= load_fn(loader, NamedBufferSubData, "glNamedBufferSubData");
+    ok &= load_fn(loader, GetNamedBufferSubData, "glGetNamedBufferSubData");
     ok &= load_fn(loader, VertexArrayVertexBuffer, "glVertexArrayVertexBuffer");
     ok &= load_fn(loader, VertexArrayElementBuffer, "glVertexArrayElementBuffer");
     ok &= load_fn(loader, EnableVertexArrayAttrib, "glEnableVertexArrayAttrib");
@@ -184,8 +192,14 @@ bool load_gl45(LoadProc loader) noexcept {
     ok &= load_fn(loader, ProgramUniform3fv, "glProgramUniform3fv");
     ok &= load_fn(loader, ProgramUniform1f, "glProgramUniform1f");
     ok &= load_fn(loader, ProgramUniform1i, "glProgramUniform1i");
+    ok &= load_fn(loader, ProgramUniform1ui, "glProgramUniform1ui");
     ok &= load_fn(loader, DrawElements, "glDrawElements");
     ok &= load_fn(loader, MultiDrawElementsIndirect, "glMultiDrawElementsIndirect");
+    ok &= load_fn(loader, DispatchCompute, "glDispatchCompute");
+    ok &= load_fn(loader, MemoryBarrier, "glMemoryBarrier");
+    ok &= load_fn(loader, FenceSync, "glFenceSync");
+    ok &= load_fn(loader, ClientWaitSync, "glClientWaitSync");
+    ok &= load_fn(loader, DeleteSync, "glDeleteSync");
     return ok;
 }
 

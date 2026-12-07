@@ -24,13 +24,17 @@ struct SubMeshDesc {
     std::int32_t base_vertex{0};
 };
 
-/// Single-VBO / single-EBO OpenGL 4.5 DSA static mesh megabuffer containing 3 procedural meshes:
-///   0 = Pawn / Capsule
-///   1 = Obelisk / Pillar
-///   2 = Crate / Monolith
+/// Single-VBO / single-EBO OpenGL 4.5 DSA static mesh megabuffer containing 3 procedural
+/// mesh families across 3 distance-based LOD tiers (`kTotalSubmeshes = 9`):
+///   Family 0 = Pawn / Capsule   (slots 0..2: LOD0 / LOD1 / LOD2)
+///   Family 1 = Obelisk / Pillar (slots 3..5: LOD0 / LOD1 / LOD2)
+///   Family 2 = Crate / Monolith (slots 6..8: LOD0 / LOD1 / LOD2)
 class MeshLibrary {
 public:
-    static constexpr std::size_t kMeshCount = IRIGE_ECS_MESH_COUNT;
+    static constexpr std::size_t kMeshFamilies = IRIGE_ECS_MESH_COUNT;
+    static constexpr std::size_t kLodLevels = IRIGE_ECS_LOD_COUNT;
+    static constexpr std::size_t kTotalSubmeshes = kMeshFamilies * kLodLevels;
+    static constexpr std::size_t kMeshCount = kMeshFamilies;
 
     MeshLibrary() = default;
     ~MeshLibrary();
@@ -38,7 +42,7 @@ public:
     MeshLibrary(const MeshLibrary&) = delete;
     MeshLibrary& operator=(const MeshLibrary&) = delete;
 
-    /// Builds and uploads all procedural meshes once into immutable GPU storage.
+    /// Builds and uploads all procedural meshes + LODs once into immutable GPU storage.
     bool create();
 
     /// Releases VAO, VBO, and EBO handles.
@@ -46,7 +50,12 @@ public:
 
     [[nodiscard]] bool is_valid() const noexcept { return vao_ != 0 && vbo_ != 0 && ebo_ != 0; }
     [[nodiscard]] std::uint32_t vao() const noexcept { return vao_; }
-    [[nodiscard]] const SubMeshDesc& submesh(std::size_t idx) const noexcept { return submeshes_[idx]; }
+    [[nodiscard]] const SubMeshDesc& submesh(std::size_t family, std::size_t lod = 0) const noexcept {
+        return submeshes_[family * kLodLevels + lod];
+    }
+    [[nodiscard]] const SubMeshDesc& submesh_slot(std::size_t slot) const noexcept {
+        return submeshes_[slot];
+    }
     [[nodiscard]] std::size_t vram_bytes() const noexcept { return vram_bytes_; }
     [[nodiscard]] std::uint32_t total_triangles() const noexcept { return total_indices_ / 3u; }
 
@@ -56,7 +65,7 @@ private:
     std::uint32_t ebo_{0};
     std::size_t vram_bytes_{0};
     std::uint32_t total_indices_{0};
-    std::array<SubMeshDesc, kMeshCount> submeshes_{};
+    std::array<SubMeshDesc, kTotalSubmeshes> submeshes_{};
 };
 
 }  // namespace irige::rhi

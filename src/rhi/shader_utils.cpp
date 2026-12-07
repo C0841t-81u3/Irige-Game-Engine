@@ -39,6 +39,30 @@ GLuint compile_shader(GLenum type, const std::string& source, const char* label)
     return shader;
 }
 
+GLuint link_program_stages(GLuint s0, GLuint s1) {
+    GLuint program = gl::CreateProgram();
+    gl::AttachShader(program, s0);
+    if (s1 != 0) {
+        gl::AttachShader(program, s1);
+    }
+    gl::LinkProgram(program);
+    gl::DeleteShader(s0);
+    if (s1 != 0) {
+        gl::DeleteShader(s1);
+    }
+
+    GLint linked = 0;
+    gl::GetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[1024]{};
+        gl::GetProgramInfoLog(program, sizeof(log), nullptr, log);
+        std::cerr << "[RHI/GL] Program link error:\n" << log << "\n";
+        gl::DeleteProgram(program);
+        return 0;
+    }
+    return program;
+}
+
 }  // namespace
 
 std::uint32_t build_gl_program_from_files(
@@ -62,24 +86,25 @@ std::uint32_t build_gl_program_from_files(
         return 0;
     }
 
-    GLuint program = gl::CreateProgram();
-    gl::AttachShader(program, vs);
-    gl::AttachShader(program, fs);
-    gl::LinkProgram(program);
-    gl::DeleteShader(vs);
-    gl::DeleteShader(fs);
+    return link_program_stages(vs, fs);
+}
 
-    GLint linked = 0;
-    gl::GetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char log[1024]{};
-        gl::GetProgramInfoLog(program, sizeof(log), nullptr, log);
-        std::cerr << "[RHI/GL] Program link error:\n" << log << "\n";
-        gl::DeleteProgram(program);
+std::uint32_t build_compute_program_from_file(const std::string& comp_path) {
+    if (!gl::CreateShader || !gl::CreateProgram) {
         return 0;
     }
 
-    return program;
+    const std::string comp_src = read_text_file(comp_path);
+    if (comp_src.empty()) {
+        return 0;
+    }
+
+    GLuint cs = compile_shader(GL_COMPUTE_SHADER, comp_src, comp_path.c_str());
+    if (!cs) {
+        return 0;
+    }
+
+    return link_program_stages(cs, 0);
 }
 
 }  // namespace irige::rhi

@@ -287,6 +287,7 @@ set(IRIGE_RUNTIME_SOURCES
     src/audio/audio_playback.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
+    src/rhi/gpu_cull_pass.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp
@@ -457,6 +458,7 @@ if(BUILD_TESTING)
         tests/test_editor_features.cpp
         tests/test_editor_runtime.cpp
         tests/test_editor_workspace.cpp
+        tests/test_gpu_cull_lod.cpp
         tests/test_main.cpp
         tests/test_physics_ecs.cpp
         tests/test_rhi_passes.cpp

@@ -24,6 +24,8 @@ using GLfloat    = float;
 using GLchar     = char;
 using GLintptr   = std::ptrdiff_t;
 using GLsizeiptr = std::ptrdiff_t;
+using GLuint64   = std::uint64_t;
+using GLsync     = struct __GLsync*;
 
 inline constexpr GLenum GL_NO_ERROR                  = 0;
 inline constexpr GLenum GL_NONE                      = 0;
@@ -69,6 +71,7 @@ inline constexpr GLenum GL_COLOR_BUFFER_BIT          = 0x00004000;
 inline constexpr GLenum GL_DEPTH_BUFFER_BIT          = 0x00000100;
 inline constexpr GLenum GL_FRAGMENT_SHADER           = 0x8B30;
 inline constexpr GLenum GL_VERTEX_SHADER             = 0x8B31;
+inline constexpr GLenum GL_COMPUTE_SHADER            = 0x91B9;
 inline constexpr GLenum GL_COMPILE_STATUS            = 0x8B81;
 inline constexpr GLenum GL_LINK_STATUS               = 0x8B82;
 inline constexpr GLenum GL_VENDOR                    = 0x1F00;
@@ -95,6 +98,14 @@ inline constexpr GLbitfield GL_DYNAMIC_STORAGE_BIT   = 0x0100;
 inline constexpr GLenum GL_SHADER_STORAGE_BUFFER     = 0x90D2;
 inline constexpr GLenum GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT = 0x90DF;
 inline constexpr GLenum GL_DRAW_INDIRECT_BUFFER      = 0x8F3F;
+inline constexpr GLbitfield GL_COMMAND_BARRIER_BIT       = 0x00000040u;
+inline constexpr GLbitfield GL_BUFFER_UPDATE_BARRIER_BIT = 0x00000200u;
+inline constexpr GLbitfield GL_SHADER_STORAGE_BARRIER_BIT = 0x00002000u;
+inline constexpr GLenum GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+inline constexpr GLenum GL_ALREADY_SIGNALED          = 0x911A;
+inline constexpr GLenum GL_TIMEOUT_EXPIRED           = 0x911B;
+inline constexpr GLenum GL_CONDITION_SATISFIED       = 0x911C;
+inline constexpr GLbitfield GL_SYNC_FLUSH_COMMANDS_BIT = 0x00000001u;
 
 namespace irige::rhi::gl {
 
@@ -129,6 +140,7 @@ extern void (APIENTRY *BindBufferBase)(GLenum target, GLuint index, GLuint buffe
 extern void (APIENTRY *BindBufferRange)(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size);
 extern void (APIENTRY *NamedBufferStorage)(GLuint buffer, GLsizeiptr size, const void* data, GLbitfield flags);
 extern void (APIENTRY *NamedBufferSubData)(GLuint buffer, GLintptr offset, GLsizeiptr size, const void* data);
+extern void (APIENTRY *GetNamedBufferSubData)(GLuint buffer, GLintptr offset, GLsizeiptr size, void* data);
 extern void (APIENTRY *VertexArrayVertexBuffer)(GLuint vaobj, GLuint bindingindex, GLuint buffer, GLsizeiptr offset, GLsizei stride);
 extern void (APIENTRY *VertexArrayElementBuffer)(GLuint vaobj, GLuint buffer);
 extern void (APIENTRY *EnableVertexArrayAttrib)(GLuint vaobj, GLuint index);
@@ -181,8 +193,14 @@ extern void (APIENTRY *ProgramUniform4fv)(GLuint program, GLint location, GLsize
 extern void (APIENTRY *ProgramUniform3fv)(GLuint program, GLint location, GLsizei count, const GLfloat* value);
 extern void (APIENTRY *ProgramUniform1f)(GLuint program, GLint location, GLfloat v0);
 extern void (APIENTRY *ProgramUniform1i)(GLuint program, GLint location, GLint v0);
+extern void (APIENTRY *ProgramUniform1ui)(GLuint program, GLint location, GLuint v0);
 extern void (APIENTRY *DrawElements)(GLenum mode, GLsizei count, GLenum type, const void* indices);
 extern void (APIENTRY *MultiDrawElementsIndirect)(GLenum mode, GLenum type, const void* indirect, GLsizei drawcount, GLsizei stride);
+extern void (APIENTRY *DispatchCompute)(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
+extern void (APIENTRY *MemoryBarrier)(GLbitfield barriers);
+extern GLsync (APIENTRY *FenceSync)(GLenum condition, GLbitfield flags);
+extern GLenum (APIENTRY *ClientWaitSync)(GLsync sync, GLbitfield flags, GLuint64 timeout);
+extern void (APIENTRY *DeleteSync)(GLsync sync);
 
 bool load_gl45(LoadProc loader) noexcept;
 [[nodiscard]] bool has_gl_extension(const char* name) noexcept;

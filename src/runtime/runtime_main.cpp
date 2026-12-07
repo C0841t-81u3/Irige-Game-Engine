@@ -309,6 +309,12 @@ int main(int argc, char** argv) {
         runtime->scene().sun().shadow_resolution = static_cast<std::uint32_t>(shadow_res);
         pipeline->resize_shadow_map(shadow_res);
         pipeline->set_texture_budget(irige::rhi::make_texture_budget_for_preset(opts.quality));
+        const auto lods = irige::rhi::lod_distances_for_preset(
+            opts.quality,
+            runtime->scene().swarm().lod1_distance,
+            runtime->scene().swarm().lod2_distance);
+        runtime->scene().swarm().lod1_distance = lods.lod1;
+        runtime->scene().swarm().lod2_distance = lods.lod2;
     }
     if (opts.max_frames > 0) {
         pipeline->flush_streaming_uploads(runtime.get());

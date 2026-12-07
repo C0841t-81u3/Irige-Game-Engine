@@ -108,7 +108,35 @@ RenderStats RenderPipeline::render_to_target(
 
     const scene::SceneNode* swarm_node = scene.find_node(scene.swarm_node_id());
     const bool swarm_active = !swarm_node || swarm_node->active;
+    const auto& swarm_cfg = scene.swarm();
     const std::uint32_t total_entities = ecs_world ? irige_ecs_count(ecs_world) : 0u;
+    const bool swarm_drawable = swarm_active && total_entities > 0u &&
+                                instanced_pass_.is_valid() && mesh_library_.is_valid();
+    const bool use_gpu_cull = swarm_drawable && swarm_cfg.use_gpu_culling && gpu_cull_pass_.is_valid();
+
+    std::uint32_t raw_gpu_count = 0u;
+    if (!swarm_drawable) {
+        gpu_cull_pass_.reset_stats();
+        last_gpu_cull_entities_ = 0u;
+    } else if (total_entities != last_gpu_cull_entities_) {
+        gpu_cull_pass_.reset_stats();
+        last_gpu_cull_entities_ = total_entities;
+    }
+
+    if (use_gpu_cull) {
+        gpu_cull_pass_.begin_frame();
+        core::ScopedProfilePass gpu_upload_scope(profiler, core::ProfilePass::GpuCull);
+        auto raw_staging = frame_arena.alloc_array<IrigeGpuRawInstance>(total_entities);
+        if (!raw_staging.empty()) {
+            raw_gpu_count = irige_ecs_pack_raw_instances(ecs_world, raw_staging.data(), total_entities);
+            if (raw_gpu_count > 0u) {
+                gpu_cull_pass_.upload_raw_instances(
+                    mesh_library_,
+                    std::span<const IrigeGpuRawInstance>{raw_staging.data(), raw_gpu_count});
+            }
+        }
+    }
+
     std::uint32_t visible_entities = 0u;
     std::uint32_t draw_calls = 0u;
 
@@ -181,22 +209,36 @@ RenderStats RenderPipeline::render_to_target(
             std::span<DrawElementsIndirectCommand> shadow_cmds;
             std::array<IrigeDrawBucket, InstancedPass::kMeshBuckets> shadow_buckets{};
             std::uint32_t shadow_vis = 0u;
+            GpuCullDispatch shadow_gpu{};
 
-            if (swarm_active && total_entities > 0 && instanced_pass_.is_valid() && mesh_library_.is_valid()) {
-                core::ScopedProfilePass cull_shadow(profiler, core::ProfilePass::CullAndPack);
-                shadow_inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
-                shadow_cmds = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
-                if (!shadow_inst_staging.empty() && !shadow_cmds.empty()) {
-                    float light_planes[24]{};
-                    extract_frustum_planes(frame.light_view_proj, light_planes);
-                    shadow_vis = irige_ecs_cull_and_pack(
-                        ecs_world,
+            if (swarm_drawable) {
+                float light_planes[24]{};
+                extract_frustum_planes(frame.light_view_proj, light_planes);
+                if (use_gpu_cull && raw_gpu_count > 0u) {
+                    core::ScopedProfilePass gpu_shadow(profiler, core::ProfilePass::GpuCull);
+                    shadow_gpu = gpu_cull_pass_.dispatch(
+                        mesh_library_,
+                        raw_gpu_count,
                         light_planes,
-                        1u,
-                        shadow_inst_staging.data(),
-                        static_cast<std::uint32_t>(shadow_inst_staging.size()),
-                        shadow_buckets.data(),
-                        static_cast<std::uint32_t>(shadow_buckets.size()));
+                        true,
+                        frame.camera_pos,
+                        swarm_cfg.lod1_distance,
+                        swarm_cfg.lod2_distance,
+                        false);
+                } else if (!use_gpu_cull) {
+                    core::ScopedProfilePass cull_shadow(profiler, core::ProfilePass::CullAndPack);
+                    shadow_inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
+                    shadow_cmds = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
+                    if (!shadow_inst_staging.empty() && !shadow_cmds.empty()) {
+                        shadow_vis = irige_ecs_cull_and_pack(
+                            ecs_world,
+                            light_planes,
+                            1u,
+                            shadow_inst_staging.data(),
+                            static_cast<std::uint32_t>(shadow_inst_staging.size()),
+                            shadow_buckets.data(),
+                            static_cast<std::uint32_t>(shadow_buckets.size()));
+                    }
                 }
             }
 
@@ -207,7 +249,17 @@ RenderStats RenderPipeline::render_to_target(
                     shadow_pass_.draw_terrain(*active_renderer_, frame.model);
                     ++draw_calls;
                 }
-                if (shadow_vis > 0 && !shadow_inst_staging.empty() && !shadow_cmds.empty()) {
+                if (shadow_gpu.valid) {
+                    draw_calls += shadow_pass_.draw_instanced_external_indirect(
+                        instanced_pass_,
+                        mesh_library_,
+                        shadow_gpu.out_ssbo,
+                        shadow_gpu.out_offset,
+                        shadow_gpu.out_size,
+                        shadow_gpu.indirect_buf,
+                        shadow_gpu.indirect_offset,
+                        GpuCullPass::kBuckets);
+                } else if (shadow_vis > 0 && !shadow_inst_staging.empty() && !shadow_cmds.empty()) {
                     draw_calls += shadow_pass_.draw_instanced(
                         instanced_pass_,
                         mesh_library_,
@@ -245,26 +297,43 @@ RenderStats RenderPipeline::render_to_target(
         }
     }
 
-    // 2. Main Camera Frustum Cull & Pack for 10K Instanced Entities
+    // 2. Main Camera Frustum Cull & LOD Compaction for Instanced Entities (GPU Compute default / CPU fallback)
     std::span<IrigeInstanceData> inst_staging;
     std::span<DrawElementsIndirectCommand> cmd_staging;
     std::array<IrigeDrawBucket, InstancedPass::kMeshBuckets> buckets{};
+    GpuCullDispatch color_gpu{};
 
-    if (swarm_active && total_entities > 0 && instanced_pass_.is_valid() && mesh_library_.is_valid()) {
-        core::ScopedProfilePass cull_color(profiler, core::ProfilePass::CullAndPack);
-        inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
-        cmd_staging = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
-        if (!inst_staging.empty() && !cmd_staging.empty()) {
-            float frustum_planes[24]{};
-            extract_frustum_planes(frame.view_proj, frustum_planes);
-            visible_entities = irige_ecs_cull_and_pack(
-                ecs_world,
+    if (swarm_drawable) {
+        float frustum_planes[24]{};
+        extract_frustum_planes(frame.view_proj, frustum_planes);
+        if (use_gpu_cull && raw_gpu_count > 0u) {
+            core::ScopedProfilePass gpu_color(profiler, core::ProfilePass::GpuCull);
+            color_gpu = gpu_cull_pass_.dispatch(
+                mesh_library_,
+                raw_gpu_count,
                 frustum_planes,
-                scene.swarm().frustum_culling ? 1u : 0u,
-                inst_staging.data(),
-                static_cast<std::uint32_t>(inst_staging.size()),
-                buckets.data(),
-                static_cast<std::uint32_t>(buckets.size()));
+                swarm_cfg.frustum_culling,
+                frame.camera_pos,
+                swarm_cfg.lod1_distance,
+                swarm_cfg.lod2_distance,
+                true);
+            visible_entities = swarm_cfg.frustum_culling
+                ? gpu_cull_pass_.poll_visible_entities(raw_gpu_count)
+                : raw_gpu_count;
+        } else if (!use_gpu_cull) {
+            core::ScopedProfilePass cull_color(profiler, core::ProfilePass::CullAndPack);
+            inst_staging = frame_arena.alloc_array<IrigeInstanceData>(total_entities);
+            cmd_staging = frame_arena.alloc_array<DrawElementsIndirectCommand>(InstancedPass::kMeshBuckets);
+            if (!inst_staging.empty() && !cmd_staging.empty()) {
+                visible_entities = irige_ecs_cull_and_pack(
+                    ecs_world,
+                    frustum_planes,
+                    swarm_cfg.frustum_culling ? 1u : 0u,
+                    inst_staging.data(),
+                    static_cast<std::uint32_t>(inst_staging.size()),
+                    buckets.data(),
+                    static_cast<std::uint32_t>(buckets.size()));
+            }
         }
     }
 
@@ -284,7 +353,17 @@ RenderStats RenderPipeline::render_to_target(
             active_renderer_->draw_terrain(frame);
             ++draw_calls;
         }
-        if (visible_entities > 0 && !inst_staging.empty() && !cmd_staging.empty()) {
+        if (color_gpu.valid) {
+            draw_calls += instanced_pass_.render_external_indirect(
+                frame,
+                mesh_library_,
+                color_gpu.out_ssbo,
+                color_gpu.out_offset,
+                color_gpu.out_size,
+                color_gpu.indirect_buf,
+                color_gpu.indirect_offset,
+                GpuCullPass::kBuckets);
+        } else if (visible_entities > 0 && !inst_staging.empty() && !cmd_staging.empty()) {
             draw_calls += instanced_pass_.render(
                 frame,
                 mesh_library_,

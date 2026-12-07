@@ -68,6 +68,16 @@ bool RenderPipeline::init(const RenderPipelineInitDesc& desc) {
         return false;
     }
 
+    const std::string cull_count = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/cull_lod_count.comp");
+    const std::string cull_prefix = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/cull_lod_prefix.comp");
+    const std::string cull_scatter = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, "shaders/cull_lod_scatter.comp");
+    if (!gpu_cull_pass_.init(cull_count, cull_prefix, cull_scatter)) {
+        log_message(IRIGE_LOG_WARN, "[RHI] GPU compute culling unavailable; CPU culling fallback active");
+    }
+
     const ShadowShaderPaths shadow_paths{
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_terrain.vert"),
         runtime::EngineRuntime::resolve_asset_file(exe_dir_, project_root_, engine_root_, "shaders/shadow_terrain.frag"),
@@ -147,6 +157,8 @@ void RenderPipeline::shutdown() noexcept {
     bone_palette_.shutdown();
     mesh_pass_.shutdown();
     shadow_pass_.shutdown();
+    gpu_cull_pass_.shutdown();
+    last_gpu_cull_entities_ = 0u;
     instanced_pass_.shutdown();
     mesh_library_.destroy();
     viewport_fbo_.destroy();

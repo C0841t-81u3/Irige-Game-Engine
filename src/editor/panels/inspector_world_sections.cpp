@@ -150,34 +150,41 @@ void InspectorPanel::draw_swarm_section(EditorContext& ctx) {
         ctx.mark_continuous_edit("Edit Swarm");
     }
 
-    if (ImGui::Button("1K")) {
-        sw.entity_count = 1000u;
-        ctx.runtime->respawn_swarm();
-        ctx.mark_scene_dirty();
-        ctx.record_undo("Edit Swarm");
+    struct PresetBtn {
+        const char* label;
+        std::uint32_t count;
+    };
+    constexpr PresetBtn kPresets[] = {{"1K", 1000u}, {"10K", 10000u}, {"25K", 25000u}, {"50K", 50000u}};
+    for (const auto& preset : kPresets) {
+        if (ImGui::Button(preset.label)) {
+            sw.entity_count = preset.count;
+            ctx.runtime->respawn_swarm();
+            ctx.mark_scene_dirty();
+            ctx.record_undo("Edit Swarm");
+        }
+        ImGui::SameLine();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("5K")) {
-        sw.entity_count = 5000u;
-        ctx.runtime->respawn_swarm();
-        ctx.mark_scene_dirty();
-        ctx.record_undo("Edit Swarm");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("10K")) {
-        sw.entity_count = 10000u;
-        ctx.runtime->respawn_swarm();
-        ctx.mark_scene_dirty();
-        ctx.record_undo("Edit Swarm");
-    }
-    ImGui::SameLine();
     if (ImGui::Button("Respawn")) {
         ctx.runtime->respawn_swarm();
     }
 
+    if (ImGui::Checkbox("GPU Compute Culling", &sw.use_gpu_culling)) {
+        ctx.mark_scene_dirty();
+        ctx.record_undo("Edit Swarm");
+    }
     if (ImGui::Checkbox("Frustum Culling", &sw.frustum_culling)) {
         ctx.mark_scene_dirty();
         ctx.record_undo("Edit Swarm");
+    }
+    if (ImGui::SliderFloat("LOD1 Distance", &sw.lod1_distance, 5.0f, 150.0f, "%.1f m")) {
+        sw.lod2_distance = std::max(sw.lod2_distance, sw.lod1_distance + 5.0f);
+        ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Swarm");
+    }
+    if (ImGui::SliderFloat("LOD2 Distance", &sw.lod2_distance, 15.0f, 320.0f, "%.1f m")) {
+        sw.lod2_distance = std::max(sw.lod2_distance, sw.lod1_distance + 5.0f);
+        ctx.mark_scene_dirty();
+        ctx.mark_continuous_edit("Edit Swarm");
     }
     if (ImGui::SliderFloat("Simulation Speed", &sw.sim_speed, 0.0f, 3.0f, "%.2fx")) {
         ctx.mark_scene_dirty();
@@ -186,11 +193,16 @@ void InspectorPanel::draw_swarm_section(EditorContext& ctx) {
 
     const rhi::RenderStats stats = ctx.pipeline ? ctx.pipeline->last_stats() : rhi::RenderStats{};
     const std::size_t gpu_bytes = ctx.pipeline
-        ? (ctx.pipeline->instanced_pass().vram_bytes() + ctx.pipeline->mesh_library().vram_bytes())
+        ? (ctx.pipeline->instanced_pass().vram_bytes() +
+           ctx.pipeline->gpu_cull_pass().vram_bytes() +
+           ctx.pipeline->mesh_library().vram_bytes())
         : 0u;
+    const char* cull_mode = (sw.use_gpu_culling && ctx.pipeline && ctx.pipeline->gpu_cull_pass().is_valid())
+        ? "GPU" : "CPU";
     ImGui::TextColored(
         theme::kTextMuted,
-        "Visible: %u / %u  |  Draws: %u  |  GPU SSBO: %.2f MB",
+        "Mode: %s  |  Visible: %u / %u  |  Draws: %u  |  SSBO: %.2f MB",
+        cull_mode,
         stats.visible_entities,
         ctx.runtime->last_total_entities(),
         stats.draw_calls,

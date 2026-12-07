@@ -12,7 +12,7 @@ mod heightmap;
 mod physics;
 mod pool;
 
-pub use culling::{IrigeDrawBucket, IrigeInstanceData};
+pub use culling::{IrigeDrawBucket, IrigeGpuRawInstance, IrigeInstanceData};
 pub use ecs::IrigeEcsWorld;
 pub use ffi_ecs::*;
 pub use physics::*;
@@ -21,10 +21,13 @@ pub use physics::*;
 pub const C_ABI_VERSION: u32 = 1;
 
 /// Fixed upper bound on entities per `IrigeEcsWorld` (`IRIGE_ECS_MAX_ENTITIES`).
-pub const IRIGE_ECS_MAX_ENTITIES: u32 = 16_384;
+pub const IRIGE_ECS_MAX_ENTITIES: u32 = 65_536;
 
 /// Number of procedural mesh buckets in the Stage 3 megabuffer (`IRIGE_ECS_MESH_COUNT`).
 pub const IRIGE_ECS_MESH_COUNT: u32 = 3;
+
+/// Number of automatic LOD tiers per procedural mesh family (`IRIGE_ECS_LOD_COUNT`).
+pub const IRIGE_ECS_LOD_COUNT: u32 = 3;
 
 const DEFAULT_WORLD_SIZE: f32 = 360.0;
 const DEFAULT_MAX_HEIGHT: f32 = 48.0;

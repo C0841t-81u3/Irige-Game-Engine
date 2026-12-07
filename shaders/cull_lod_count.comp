@@ -1,0 +1,73 @@
+#version 450 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct RawInstance {
+    vec4 pos_scale;               // x, y, z, scale
+    vec4 color_roughness;         // r, g, b, roughness
+    vec4 yaw_mesh_radius_flags;   // yaw, mesh_id, radius, flags
+};
+
+layout(std430, binding = 0) readonly buffer RawBuffer {
+    RawInstance raw_instances[];
+};
+
+layout(std430, binding = 1) writeonly buffer VisBuffer {
+    uint vis[];
+};
+
+layout(std430, binding = 2) buffer BucketStateBuffer {
+    uint bucket_counts[16];
+    uint bucket_bases[16];
+};
+
+uniform uint uEntityCount;
+uniform uint uEnableCull;
+uniform vec4 uCameraPos;
+uniform float uLod1Dist;
+uniform float uLod2Dist;
+uniform vec4 uFrustumPlanes[6];
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uEntityCount) {
+        return;
+    }
+
+    RawInstance inst = raw_instances[idx];
+    uint flags = uint(inst.yaw_mesh_radius_flags.w + 0.5);
+    if ((flags & 1u) == 0u) {
+        vis[idx] = 0u;
+        return;
+    }
+
+    vec3 center = vec3(
+        inst.pos_scale.x,
+        inst.pos_scale.y + inst.pos_scale.w * 1.1,
+        inst.pos_scale.z);
+    float radius = inst.yaw_mesh_radius_flags.z;
+
+    if (uEnableCull != 0u) {
+        for (int p = 0; p < 6; ++p) {
+            if (dot(uFrustumPlanes[p].xyz, center) + uFrustumPlanes[p].w < -radius) {
+                vis[idx] = 0u;
+                return;
+            }
+        }
+    }
+
+    float dist = distance(center, uCameraPos.xyz);
+    uint lod = 0u;
+    if (dist >= uLod2Dist) {
+        lod = 2u;
+    } else if (dist >= uLod1Dist) {
+        lod = 1u;
+    }
+
+    uint mesh_id = min(uint(inst.yaw_mesh_radius_flags.y + 0.5), 2u);
+    uint bucket = mesh_id * 3u + lod;
+    uint local_slot = atomicAdd(bucket_counts[bucket], 1u);
+
+    // Bit 31 marks visible; bits [24..30] store bucket [0..8]; bits [0..23] store slot.
+    vis[idx] = 0x80000000u | (bucket << 24) | (local_slot & 0x00FFFFFFu);
+}
