@@ -130,6 +130,8 @@ int main(int argc, char** argv) {
     if (test_frame_profiler_and_heightmap_ffi() != 0) return 1;
     if (test_scene_hierarchy_and_terrain_clamping() != 0) return 1;
     if (test_undo_stack_unit() != 0) return 1;
+    if (test_blender_keymap_unit() != 0) return 1;
+    if (test_blender_bridge_headless(exe_dir, project_root) != 0) return 1;
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
     if (test_ecs_10k_cull_and_pack() != 0) return 1;
     if (test_scene_serialization(project_root) != 0) return 1;
