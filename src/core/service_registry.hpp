@@ -15,6 +15,7 @@ enum class EngineServiceId : std::uint8_t {
     Script,
     AssetStreaming,
     Render,
+    BlenderBridge,
     Count
 };
 

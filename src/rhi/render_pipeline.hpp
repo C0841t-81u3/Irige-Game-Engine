@@ -110,6 +110,17 @@ public:
         std::string_view raw_path,
         runtime::EngineRuntime* runtime = nullptr);
 
+    /// Invalidates any cached GPU model matching `raw_path` and resets referencing node cache indices.
+    bool invalidate_model_cache(
+        std::string_view raw_path,
+        runtime::EngineRuntime* runtime = nullptr);
+
+    /// Forces cache invalidation and asynchronously reloads `raw_path` via `AssetStreamer`.
+    bool invalidate_and_reload_model_async(
+        scene::SceneNode& node,
+        std::string_view raw_path,
+        runtime::EngineRuntime* runtime = nullptr);
+
     /// Pumps up to `max_uploads_per_frame` background-decoded models to OpenGL (0 allocs when empty).
     std::size_t pump_streaming_uploads(
         runtime::EngineRuntime* runtime = nullptr,
