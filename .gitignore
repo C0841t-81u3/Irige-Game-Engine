@@ -56,3 +56,8 @@ irige_engine
 .DS_Store
 Thumbs.db
 imgui.ini
+
+# Python & live-sync bridge artifacts
+__pycache__/
+*.pyc
+.irige_bridge/

@@ -126,6 +126,8 @@ bool EditorApp::init(
         return false;
     }
     pipeline_.register_services(runtime_.service_registry());
+    blender_bridge_.configure(project_root_);
+    blender_bridge_.register_service(runtime_.service_registry());
 
     ctx_.window = window_;
     ctx_.runtime = &runtime_;
@@ -197,6 +199,7 @@ bool EditorApp::init(
 }
 
 void EditorApp::shutdown() noexcept {
+    blender_bridge_.shutdown();
     runtime_.shutdown();
     pipeline_.shutdown();
     if (imgui_initialized_) {
@@ -333,6 +336,7 @@ void EditorApp::tick_and_render(core::LinearArena& frame_arena, core::FrameTimer
         inspector_panel_.draw(ctx_);
     }
 
+    (void)blender_bridge_.poll(dt, ctx_);
     runtime_.flush_dirty_terrain();
     pipeline_.pump_streaming_uploads(&runtime_, 1u);
     viewport_panel_.draw(ctx_);

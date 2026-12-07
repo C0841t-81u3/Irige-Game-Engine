@@ -8,6 +8,7 @@
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
 #include "editor/console_log.hpp"
+#include "editor/keymap.hpp"
 #include "irige/script_api.h"
 #include "rhi/render_pipeline.hpp"
 #include "runtime/engine_runtime.hpp"
@@ -16,12 +17,6 @@
 struct GLFWwindow;
 
 namespace irige::editor {
-
-enum class GizmoOperation : std::uint8_t {
-    Translate = 0,
-    Rotate,
-    Scale,
-};
 
 [[nodiscard]] inline bool is_core_scene_node(const scene::Scene& scene, scene::NodeId id) noexcept {
     return id == scene.root_id() ||
@@ -45,9 +40,12 @@ struct EditorContext {
     bool scene_dirty{false};
     std::uint32_t added_node_counter{1};
 
+    EditorKeymap keymap{EditorKeymap::Blender};
     GizmoOperation gizmo_op{GizmoOperation::Translate};
+    GizmoAxisLock gizmo_axis_lock{GizmoAxisLock::None};
     bool gizmo_world_space{false};
     bool gizmo_snap{false};
+    bool inspector_visible{true};
     bool viewport_looking{false};
     double frame_dt{0.0};
 
@@ -123,6 +121,15 @@ struct EditorContext {
         };
     }
 };
+
+/// Spawns a new scene node of `type` under `parent_id`, initializes defaults, selects it,
+/// marks the scene dirty, logs the event, and records an `UndoStack` step.
+scene::NodeId spawn_editor_node(
+    EditorContext& ctx,
+    scene::NodeType type,
+    scene::NodeId parent_id,
+    const char* name_prefix,
+    const char* undo_label);
 
 /// Base interface implemented by all modular editor workspace panels.
 class IEditorPanel {

@@ -102,7 +102,13 @@ void InspectorPanel::draw_transform_section(EditorContext& ctx, scene::SceneNode
 }
 
 void InspectorPanel::draw(EditorContext& ctx) {
-    ImGui::Begin("Inspector");
+    if (!ctx.inspector_visible) {
+        return;
+    }
+    if (!ImGui::Begin("Inspector", &ctx.inspector_visible, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
 
     if (!ctx.runtime) {
         ImGui::End();

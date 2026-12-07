@@ -8,8 +8,10 @@
 #include "core/arena.hpp"
 #include "core/profiler.hpp"
 #include "core/timer.hpp"
+#include "editor/blender_bridge_service.hpp"
 #include "editor/console_log.hpp"
 #include "editor/game_exporter.hpp"
+#include "editor/keymap.hpp"
 #include "editor/panels/asset_console_panel.hpp"
 #include "editor/panels/editor_panel.hpp"
 #include "editor/panels/inspector_panel.hpp"
@@ -84,8 +86,22 @@ public:
     [[nodiscard]] const UndoStack& undo_stack() const noexcept { return undo_stack_; }
     [[nodiscard]] ExportResult export_game(const std::filesystem::path& output_dir);
 
-    void set_gizmo_operation(GizmoOperation op) noexcept { ctx_.gizmo_op = op; }
+    void set_gizmo_operation(GizmoOperation op) noexcept {
+        ctx_.gizmo_op = op;
+        ctx_.gizmo_axis_lock = GizmoAxisLock::None;
+    }
     [[nodiscard]] GizmoOperation gizmo_operation() const noexcept { return ctx_.gizmo_op; }
+    void set_gizmo_axis_lock(GizmoAxisLock lock) noexcept { ctx_.gizmo_axis_lock = lock; }
+    [[nodiscard]] GizmoAxisLock gizmo_axis_lock() const noexcept { return ctx_.gizmo_axis_lock; }
+    void set_keymap(EditorKeymap keymap) noexcept {
+        ctx_.keymap = keymap;
+        if (keymap != EditorKeymap::Blender) {
+            ctx_.gizmo_axis_lock = GizmoAxisLock::None;
+        }
+    }
+    [[nodiscard]] EditorKeymap keymap() const noexcept { return ctx_.keymap; }
+    void set_inspector_visible(bool visible) noexcept { ctx_.inspector_visible = visible; }
+    [[nodiscard]] bool is_inspector_visible() const noexcept { return ctx_.inspector_visible; }
     void set_gizmo_world_space(bool world) noexcept { ctx_.gizmo_world_space = world; }
     [[nodiscard]] bool gizmo_world_space() const noexcept { return ctx_.gizmo_world_space; }
     void set_gizmo_snap(bool snap) noexcept { ctx_.gizmo_snap = snap; }
@@ -147,6 +163,9 @@ public:
     [[nodiscard]] const core::FrameProfiler& profiler() const noexcept { return profiler_; }
     [[nodiscard]] audio::AudioEngine& audio_engine() noexcept { return runtime_.audio_engine(); }
     [[nodiscard]] const audio::AudioEngine& audio_engine() const noexcept { return runtime_.audio_engine(); }
+    [[nodiscard]] BlenderBridgeService& blender_bridge() noexcept { return blender_bridge_; }
+    [[nodiscard]] const BlenderBridgeService& blender_bridge() const noexcept { return blender_bridge_; }
+    [[nodiscard]] ViewportPanel& viewport_panel() noexcept { return viewport_panel_; }
     void select_bottom_tab(BottomTab tab) noexcept { asset_console_panel_.select_tab(tab); }
 
 private:
@@ -209,6 +228,7 @@ private:
 
     runtime::EngineRuntime runtime_{};
     rhi::RenderPipeline pipeline_{};
+    BlenderBridgeService blender_bridge_{};
     core::FrameProfiler profiler_{};
     ConsoleLog console_{};
     EditorContext ctx_{};

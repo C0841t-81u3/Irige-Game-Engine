@@ -13,25 +13,64 @@
 
 namespace irige::editor {
 
+namespace {
+
+[[nodiscard]] ImGuizmo::OPERATION resolve_imguizmo_operation(
+    GizmoOperation op,
+    GizmoAxisLock axis_lock,
+    EditorKeymap keymap) noexcept {
+    const GizmoAxisLock effective_lock =
+        (keymap == EditorKeymap::Blender) ? axis_lock : GizmoAxisLock::None;
+    switch (op) {
+        case GizmoOperation::Translate:
+            switch (effective_lock) {
+                case GizmoAxisLock::X: return ImGuizmo::TRANSLATE_X;
+                case GizmoAxisLock::Y: return ImGuizmo::TRANSLATE_Y;
+                case GizmoAxisLock::Z: return ImGuizmo::TRANSLATE_Z;
+                case GizmoAxisLock::None:
+                default: return ImGuizmo::TRANSLATE;
+            }
+        case GizmoOperation::Rotate:
+            switch (effective_lock) {
+                case GizmoAxisLock::X: return ImGuizmo::ROTATE_X;
+                case GizmoAxisLock::Y: return ImGuizmo::ROTATE_Y;
+                case GizmoAxisLock::Z: return ImGuizmo::ROTATE_Z;
+                case GizmoAxisLock::None:
+                default: return ImGuizmo::ROTATE;
+            }
+        case GizmoOperation::Scale:
+            switch (effective_lock) {
+                case GizmoAxisLock::X: return ImGuizmo::SCALE_X;
+                case GizmoAxisLock::Y: return ImGuizmo::SCALE_Y;
+                case GizmoAxisLock::Z: return ImGuizmo::SCALE_Z;
+                case GizmoAxisLock::None:
+                default: return ImGuizmo::SCALE;
+            }
+    }
+    return ImGuizmo::TRANSLATE;
+}
+
+}  // namespace
+
 void ViewportPanel::frame_selected_node(EditorContext& ctx) noexcept {
     if (!ctx.runtime) {
         return;
     }
-    auto& scene = ctx.runtime->scene();
+    auto& sc = ctx.runtime->scene();
     auto& camera = ctx.runtime->camera();
 
     const scene::NodeId target_id = (ctx.selected_node_id != scene::kInvalidNodeId)
         ? ctx.selected_node_id
-        : scene.root_id();
-    const scene::SceneNode* target = scene.find_node(target_id);
-    if (!target || target_id == scene.camera_node_id()) {
+        : sc.root_id();
+    const scene::SceneNode* target = sc.find_node(target_id);
+    if (!target || target_id == sc.camera_node_id()) {
         return;
     }
 
     glm::vec3 center{0.0f};
     float radius = 10.0f;
     scene::compute_node_focus_bounds(
-        scene, target_id, &runtime::EngineRuntime::lookup_bounds_cb, ctx.runtime, center, radius);
+        sc, target_id, &runtime::EngineRuntime::lookup_bounds_cb, ctx.runtime, center, radius);
 
     const float half_fov_tan = std::max(0.15f, std::tan(glm::radians(camera.fov_deg * 0.5f)));
     const float dist = std::clamp((radius * 1.45f) / half_fov_tan, 5.0f, 160.0f);
@@ -57,6 +96,8 @@ void ViewportPanel::frame_selected_node(EditorContext& ctx) noexcept {
         85.0f);
     const float target_yaw = glm::degrees(std::atan2(to_target.z, to_target.x));
 
+    orbit_camera_.set_target(center, glm::length(center - dest_pos));
+
     focus_start_pos_ = camera.position;
     focus_target_pos_ = dest_pos;
     focus_start_yaw_ = camera.yaw_deg;
@@ -74,27 +115,29 @@ void ViewportPanel::frame_selected_node(EditorContext& ctx) noexcept {
 }
 
 void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, const glm::vec2& img_size) {
-    auto& scene = ctx.runtime->scene();
+    auto& sc = ctx.runtime->scene();
     const auto& camera = ctx.runtime->camera();
     const auto& fbo = ctx.pipeline->viewport_framebuffer();
 
     if (!fbo.is_valid() ||
         ctx.runtime->simulation_state() != runtime::SimulationState::Stopped ||
         viewport_looking_ ||
+        mmb_orbiting_ ||
+        mmb_panning_ ||
         ctx.selected_node_id == scene::kInvalidNodeId ||
-        ctx.selected_node_id == scene.root_id() ||
-        ctx.selected_node_id == scene.camera_node_id()) {
+        ctx.selected_node_id == sc.root_id() ||
+        ctx.selected_node_id == sc.camera_node_id()) {
         gizmo_modified_ = false;
         return;
     }
 
-    scene::SceneNode* sel_node = scene.find_node(ctx.selected_node_id);
+    scene::SceneNode* sel_node = sc.find_node(ctx.selected_node_id);
     if (!sel_node) {
         gizmo_modified_ = false;
         return;
     }
 
-    glm::mat4 world_mat = scene.world_matrix(sel_node->id);
+    glm::mat4 world_mat = sc.world_matrix(sel_node->id);
     const glm::vec3 obj_pos{world_mat[3]};
     if (glm::length(obj_pos - camera.position) <= 0.25f) {
         return;
@@ -105,23 +148,26 @@ void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, co
     const glm::mat4 cam_view = camera.view_matrix();
     const glm::mat4 cam_proj = camera.projection_matrix(vp_aspect);
 
+    if (ctx.keymap == EditorKeymap::Blender && ctx.gizmo_axis_lock != GizmoAxisLock::None) {
+        draw_gizmo_axis_guide(ctx, world_mat, cam_view, cam_proj, rect_min, img_size);
+    }
+
     ImGuizmo::SetOrthographic(false);
     ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
     ImGuizmo::SetRect(rect_min.x, rect_min.y, img_size.x, img_size.y);
 
-    ImGuizmo::OPERATION gz_op = ImGuizmo::TRANSLATE;
     float snap_vals[3]{1.0f, 1.0f, 1.0f};
     if (ctx.gizmo_op == GizmoOperation::Rotate) {
-        gz_op = ImGuizmo::ROTATE;
         snap_vals[0] = 15.0f;
         snap_vals[1] = 15.0f;
         snap_vals[2] = 15.0f;
     } else if (ctx.gizmo_op == GizmoOperation::Scale) {
-        gz_op = ImGuizmo::SCALE;
         snap_vals[0] = 0.25f;
         snap_vals[1] = 0.25f;
         snap_vals[2] = 0.25f;
     }
+    const ImGuizmo::OPERATION gz_op = resolve_imguizmo_operation(
+        ctx.gizmo_op, ctx.gizmo_axis_lock, ctx.keymap);
     const ImGuizmo::MODE gz_mode = (ctx.gizmo_op == GizmoOperation::Scale)
         ? ImGuizmo::LOCAL
         : (ctx.gizmo_world_space ? ImGuizmo::WORLD : ImGuizmo::LOCAL);
@@ -135,7 +181,7 @@ void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, co
             nullptr,
             ctx.gizmo_snap ? snap_vals : nullptr)) {
         const glm::mat4 parent_world = (sel_node->parent_id != scene::kInvalidNodeId)
-            ? scene.world_matrix(sel_node->parent_id)
+            ? sc.world_matrix(sel_node->parent_id)
             : glm::mat4{1.0f};
         const float pdet = glm::determinant(parent_world);
         const glm::mat4 local_mat = (std::abs(pdet) > 1e-6f)
@@ -149,8 +195,8 @@ void ViewportPanel::draw_gizmo(EditorContext& ctx, const glm::vec2& rect_min, co
         } else {
             sel_node->transform.scale = glm::max(decomp.scale, glm::vec3{0.01f});
         }
-        if (sel_node->id == scene.sun_node_id()) {
-            scene.sync_to_sun_from_node();
+        if (sel_node->id == sc.sun_node_id()) {
+            sc.sync_to_sun_from_node();
         }
         if (sel_node->type == scene::NodeType::MeshInstance) {
             ctx.runtime->mark_colliders_dirty();
@@ -182,12 +228,14 @@ void ViewportPanel::draw(EditorContext& ctx) {
     }
 
     auto& rt = *ctx.runtime;
-    auto& scene = rt.scene();
+    auto& sc = rt.scene();
     auto& camera = rt.camera();
     const bool is_playing = (rt.simulation_state() == runtime::SimulationState::Playing);
 
     if (!vp_open) {
         viewport_looking_ = false;
+        mmb_orbiting_ = false;
+        mmb_panning_ = false;
         ctx.viewport_looking = false;
         lmb_press_in_viewport_ = false;
         focus_anim_active_ = false;
@@ -208,6 +256,11 @@ void ViewportPanel::draw(EditorContext& ctx) {
     const int target_h = std::max(1, static_cast<int>(avail.y * io.DisplayFramebufferScale.y + 0.5f));
     ctx.pipeline->resize_viewport(target_w, target_h);
 
+    if (!initial_focus_applied_) {
+        initial_focus_applied_ = true;
+        ImGui::SetWindowFocus();
+    }
+
     const bool vp_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     const bool vp_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
     const bool canvas_hovered = vp_hovered && ImGui::IsMouseHoveringRect(canvas_min, canvas_max);
@@ -216,6 +269,8 @@ void ViewportPanel::draw(EditorContext& ctx) {
     if (canvas_hovered && !ImGui::IsAnyItemActive() && !gizmo_blocking_nav &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         viewport_looking_ = true;
+        mmb_orbiting_ = false;
+        mmb_panning_ = false;
         focus_anim_active_ = false;
         ImGui::SetWindowFocus();
     }
@@ -232,7 +287,7 @@ void ViewportPanel::draw(EditorContext& ctx) {
         camera.position = glm::mix(focus_start_pos_, focus_target_pos_, smooth_t);
         camera.yaw_deg = focus_start_yaw_ + (focus_target_yaw_ - focus_start_yaw_) * smooth_t;
         camera.pitch_deg = focus_start_pitch_ + (focus_target_pitch_ - focus_start_pitch_) * smooth_t;
-        scene.sync_from_camera(camera);
+        sc.sync_from_camera(camera);
         if (raw_t >= 1.0f) {
             focus_anim_active_ = false;
         }
@@ -249,22 +304,19 @@ void ViewportPanel::draw(EditorContext& ctx) {
                 follow_orbit_moved = true;
             } else {
                 camera.rotate(delta.x, delta.y);
-                scene.sync_from_camera(camera);
+                sc.sync_from_camera(camera);
+                orbit_camera_.sync_from_camera(camera);
             }
         }
     }
 
-    if (canvas_hovered && !io.WantTextInput && !gizmo_blocking_nav && io.MouseWheel != 0.0f) {
-        if (playing_follow) {
-            if (scene::SceneNode* follow = rt.find_follow_character()) {
-                follow->character.arm_length = std::clamp(
-                    follow->character.arm_length - io.MouseWheel * 0.6f,
-                    2.0f,
-                    18.0f);
-                follow_orbit_moved = true;
-            }
-        } else {
-            camera.adjust_fov(io.MouseWheel);
+    if (playing_follow && canvas_hovered && !io.WantTextInput && !gizmo_blocking_nav && io.MouseWheel != 0.0f) {
+        if (scene::SceneNode* follow = rt.find_follow_character()) {
+            follow->character.arm_length = std::clamp(
+                follow->character.arm_length - io.MouseWheel * 0.6f,
+                2.0f,
+                18.0f);
+            follow_orbit_moved = true;
         }
     }
 
@@ -285,6 +337,8 @@ void ViewportPanel::draw(EditorContext& ctx) {
         !playing_follow &&
         (vp_focused || canvas_hovered) &&
         !viewport_looking_ &&
+        !mmb_orbiting_ &&
+        !mmb_panning_ &&
         !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
         !io.WantTextInput &&
         !io.KeyCtrl &&
@@ -292,16 +346,14 @@ void ViewportPanel::draw(EditorContext& ctx) {
         !ImGui::IsAnyItemActive() &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 
-    if (viewport_hotkey_ready) {
-        if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
-            ctx.gizmo_op = GizmoOperation::Translate;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
-            ctx.gizmo_op = GizmoOperation::Rotate;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
-            ctx.gizmo_op = GizmoOperation::Scale;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-            frame_selected_node(ctx);
-        }
+    if (!playing_follow) {
+        handle_blender_navigation_and_hotkeys(
+            ctx,
+            canvas_hovered,
+            viewport_hotkey_ready,
+            gizmo_blocking_nav,
+            glm::vec2{canvas_min.x, canvas_min.y},
+            glm::vec2{img_size.x, img_size.y});
     }
 
     const bool allow_camera_controls =
@@ -327,12 +379,16 @@ void ViewportPanel::draw(EditorContext& ctx) {
     }
 
     rt.step(*ctx.timer, ctrl, ctx.profiler);
+    if (ctrl.allow_fly_camera &&
+        (ctrl.fly_forward != 0.0f || ctrl.fly_right != 0.0f || ctrl.fly_up != 0.0f)) {
+        orbit_camera_.sync_from_camera(camera);
+    }
 
     if (follow_orbit_moved && rt.simulation_state() == runtime::SimulationState::Playing &&
         rt.is_follow_camera_active()) {
         if (const scene::SceneNode* follow = rt.find_follow_character()) {
             rt.update_follow_camera_transform(*follow, 0.0f, false);
-            scene.sync_from_camera(camera);
+            sc.sync_from_camera(camera);
         }
     }
 
@@ -351,7 +407,8 @@ void ViewportPanel::draw(EditorContext& ctx) {
     const ImVec2 rect_min = fbo.is_valid() ? ImGui::GetItemRectMin() : canvas_min;
     draw_gizmo(ctx, glm::vec2{rect_min.x, rect_min.y}, glm::vec2{img_size.x, img_size.y});
 
-    const bool allow_pick = !viewport_looking_ && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+    const bool allow_pick = !viewport_looking_ && !mmb_orbiting_ && !mmb_panning_ &&
+                            !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
     if (allow_pick && canvas_hovered && !ImGui::IsAnyItemActive() &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         lmb_press_in_viewport_ = true;
@@ -377,20 +434,9 @@ void ViewportPanel::draw(EditorContext& ctx) {
         }
     }
 
-    const char* hint = nullptr;
-    if (playing_follow) {
-        hint = "Play Mode (Third-Person)  |  WASD: Move  |  Shift: Sprint  |  Space: Jump  |  RMB: Orbit  |  Wheel: Zoom";
-    } else if (viewport_looking_) {
-        hint = "Looking (RMB)  |  WASD / Q / E Fly  |  Shift: Sprint";
-    } else {
-        hint = "RMB + WASD/Q/E: Fly  |  LMB: Pick  |  W/E/R: Gizmo  |  F: Frame";
-    }
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 text_sz = ImGui::CalcTextSize(hint);
-    const ImVec2 badge_min(rect_min.x + 10.0f, rect_min.y + 10.0f);
-    const ImVec2 badge_max(badge_min.x + text_sz.x + 16.0f, badge_min.y + text_sz.y + 10.0f);
-    dl->AddRectFilled(badge_min, badge_max, IM_COL32(18, 22, 28, 175), 4.0f);
-    dl->AddText(ImVec2(badge_min.x + 8.0f, badge_min.y + 5.0f), IM_COL32(218, 226, 238, 230), hint);
+    draw_cursor_add_menu(ctx);
+    draw_viewport_hud(
+        ctx, playing_follow, glm::vec2{rect_min.x, rect_min.y}, glm::vec2{img_size.x, img_size.y});
 
     ImGui::End();
 }
