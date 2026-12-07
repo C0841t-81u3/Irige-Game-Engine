@@ -288,15 +288,19 @@ set(IRIGE_RUNTIME_SOURCES
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
     src/rhi/gpu_cull_pass.cpp
+    src/rhi/ibl_pass.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp
+    src/rhi/pbr_uniforms.cpp
     src/rhi/render_pipeline.cpp
     src/rhi/render_pipeline_assets.cpp
     src/rhi/render_pipeline_passes.cpp
+    src/rhi/render_pipeline_shadows.cpp
     src/rhi/renderer.cpp
     src/rhi/shader_utils.cpp
     src/rhi/shadow_pass.cpp
+    src/rhi/sky_pass.cpp
     src/rhi/texture.cpp
     src/runtime/engine_runtime.cpp
     src/runtime/runtime_animation.cpp
@@ -455,6 +459,7 @@ if(BUILD_TESTING)
         tests/test_assets_streaming.cpp
         tests/test_audio_animation.cpp
         tests/test_blender_bridge.cpp
+        tests/test_csm_sky_ibl.cpp
         tests/test_editor_features.cpp
         tests/test_editor_runtime.cpp
         tests/test_editor_workspace.cpp

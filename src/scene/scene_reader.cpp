@@ -256,6 +256,21 @@ bool SceneSerializer::deserialize_from_string(
             }
             else if (key == "shadow_radius") ok = parse_float_val(val, sun.shadow_radius);
             else if (key == "shadow_bias") ok = parse_float_val(val, sun.shadow_bias);
+            else if (key == "csm_lambda") {
+                ok = parse_float_val(val, sun.csm_lambda);
+                if (ok) sun.csm_lambda = std::clamp(sun.csm_lambda, 0.0f, 1.0f);
+            } else if (key == "sky_turbidity") {
+                ok = parse_float_val(val, sun.sky_turbidity);
+                if (ok) sun.sky_turbidity = std::clamp(sun.sky_turbidity, 1.0f, 12.0f);
+            } else if (key == "atmosphere_density") {
+                ok = parse_float_val(val, sun.atmosphere_density);
+                if (ok) sun.atmosphere_density = std::clamp(sun.atmosphere_density, 0.05f, 4.0f);
+            } else if (key == "ibl_intensity") {
+                ok = parse_float_val(val, sun.ibl_intensity);
+                if (ok) sun.ibl_intensity = std::clamp(sun.ibl_intensity, 0.0f, 4.0f);
+            } else if (key == "debug_cascades") {
+                ok = parse_bool_val(val, sun.debug_cascades);
+            }
         } else if (section == SectionKind::Terrain) {
             TerrainSettings& ts = parsed_scene.terrain();
             if (key == "quality") ok = parse_quality_val(val, ts.quality);

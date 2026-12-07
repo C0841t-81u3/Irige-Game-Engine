@@ -262,6 +262,7 @@ int main(int argc, char** argv) {
     pipe_desc.engine_root = engine_root;
     pipe_desc.use_offscreen_fbo = false;
     pipe_desc.initial_shadow_res = irige::rhi::shadow_resolution_for_preset(opts.quality);
+    pipe_desc.initial_shadow_pcf_radius = irige::rhi::shadow_pcf_radius_for_preset(opts.quality);
     pipe_desc.texture_budget = irige::rhi::make_texture_budget_for_preset(opts.quality);
     pipe_desc.log_fn = &runtime_log_cb;
     if (!pipeline->init(pipe_desc)) {
@@ -308,6 +309,7 @@ int main(int argc, char** argv) {
         const int shadow_res = irige::rhi::shadow_resolution_for_preset(opts.quality);
         runtime->scene().sun().shadow_resolution = static_cast<std::uint32_t>(shadow_res);
         pipeline->resize_shadow_map(shadow_res);
+        pipeline->set_shadow_pcf_radius(irige::rhi::shadow_pcf_radius_for_preset(opts.quality));
         pipeline->set_texture_budget(irige::rhi::make_texture_budget_for_preset(opts.quality));
         const auto lods = irige::rhi::lod_distances_for_preset(
             opts.quality,

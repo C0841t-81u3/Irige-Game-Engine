@@ -116,6 +116,11 @@ struct SunSettings {
     std::uint32_t shadow_resolution{2048u};
     float shadow_radius{120.0f};
     float shadow_bias{0.0015f};
+    float csm_lambda{0.65f};
+    float sky_turbidity{2.2f};
+    float atmosphere_density{1.0f};
+    float ibl_intensity{0.85f};
+    bool debug_cascades{false};
 
     [[nodiscard]] glm::vec3 direction() const noexcept;
     [[nodiscard]] glm::vec3 hdr_radiance() const noexcept { return color * intensity; }

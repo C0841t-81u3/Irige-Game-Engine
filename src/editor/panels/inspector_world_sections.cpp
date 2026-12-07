@@ -53,10 +53,32 @@ void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node
         }
     }
 
-    if (ImGui::CollapsingHeader("Shadow Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Sky & IBL", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto& sun = scene.sun();
+        bool sky_changed = false;
+        sky_changed |= ImGui::SliderFloat("Sky Turbidity", &sun.sky_turbidity, 1.0f, 10.0f, "%.2f");
+        sky_changed |= ImGui::SliderFloat("Atmosphere Density", &sun.atmosphere_density, 0.1f, 3.0f, "%.2f");
+        sky_changed |= ImGui::SliderFloat("IBL Intensity", &sun.ibl_intensity, 0.0f, 2.5f, "%.2f");
+        if (sky_changed) {
+            ctx.mark_scene_dirty();
+            ctx.mark_continuous_edit("Edit Sky & IBL");
+        }
+        if (ctx.pipeline) {
+            const auto& ibl = ctx.pipeline->ibl_pass();
+            ImGui::TextColored(
+                theme::kTextMuted,
+                "BRDF LUT: %dx%d RG16F (%.1f KB)  |  Horizon Fog: Dynamic",
+                ibl.resolution(),
+                ibl.resolution(),
+                static_cast<double>(ibl.vram_bytes()) / 1024.0);
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Cascaded Shadows", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& sun = scene.sun();
         bool sh_discrete = false;
         sh_discrete |= ImGui::Checkbox("Cast Shadows", &sun.cast_shadows);
+        sh_discrete |= ImGui::Checkbox("Debug Cascade Tint", &sun.debug_cascades);
         static const char* kResLabels[] = {"1024 x 1024", "2048 x 2048", "4096 x 4096"};
         static constexpr std::uint32_t kResValues[] = {1024u, 2048u, 4096u};
         int res_idx = (sun.shadow_resolution <= 1024u) ? 0 : (sun.shadow_resolution <= 2048u ? 1 : 2);
@@ -73,6 +95,7 @@ void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node
         }
         bool sh_cont = false;
         sh_cont |= ImGui::SliderFloat("Shadow Radius", &sun.shadow_radius, 30.0f, 300.0f, "%.0f m");
+        sh_cont |= ImGui::SliderFloat("CSM Split Lambda", &sun.csm_lambda, 0.0f, 1.0f, "%.2f");
         sh_cont |= ImGui::SliderFloat("Bias", &sun.shadow_bias, 0.0001f, 0.0100f, "%.5f");
         if (sh_cont) {
             ctx.mark_scene_dirty();
@@ -80,11 +103,16 @@ void InspectorPanel::draw_sun_section(EditorContext& ctx, scene::SceneNode& node
         }
         if (ctx.pipeline) {
             const auto& sp = ctx.pipeline->shadow_pass();
+            const auto& splits = sp.last_cascades().split_depths;
             ImGui::TextColored(
                 theme::kTextMuted,
-                "Shadow Map: %dx%d  |  VRAM: %.2f MB",
+                "CSM: %zux%dx%d  |  Splits: %.0f / %.0f / %.0f m  |  VRAM: %.2f MB",
+                sp.cascade_count(),
                 sp.resolution(),
                 sp.resolution(),
+                static_cast<double>(splits[0]),
+                static_cast<double>(splits[1]),
+                static_cast<double>(splits[2]),
                 static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0));
         }
     }

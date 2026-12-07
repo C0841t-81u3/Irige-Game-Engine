@@ -145,10 +145,11 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
         const std::size_t voices_loaded = ctx.runtime ? ctx.runtime->audio_engine().loaded_source_count() : 0u;
         char hw_buf[256];
         std::snprintf(hw_buf, sizeof(hw_buf),
-                      "Ring SSBO: %.2f MB (GPU Cull: %.2f MB, slice #%zu)  |  Shadow: %dx%d (%.2f MB)  |  Voices: %zu/%zu",
+                      "Ring SSBO: %.2f MB (GPU Cull: %.2f MB, slice #%zu)  |  CSM: %zux%dx%d (%.2f MB)  |  Voices: %zu/%zu",
                       static_cast<double>(inst.vram_bytes()) / (1024.0 * 1024.0),
                       static_cast<double>(gpu_cull.vram_bytes()) / (1024.0 * 1024.0),
                       inst.ring_frame(),
+                      sp.cascade_count(),
                       sp.resolution(),
                       sp.resolution(),
                       static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0),
