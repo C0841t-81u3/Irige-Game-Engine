@@ -56,10 +56,8 @@ struct MeshBuilder {
 };
 
 // Mesh 0: Smooth Pawn / Capsule (base at y = 0.0, top at y = 2.0, radius = 0.46)
-void build_capsule(MeshBuilder& mb, SubMeshDesc& desc) {
+void build_capsule(MeshBuilder& mb, SubMeshDesc& desc, int slices, int cap_rings) {
     desc = mb.begin_submesh();
-    constexpr int kSlices = 14;
-    constexpr int kCapRings = 4;
     constexpr float kRadius = 0.46f;
     constexpr float kBodyLow = kRadius;
     constexpr float kBodyHigh = 2.0f - kRadius;
@@ -72,29 +70,29 @@ void build_capsule(MeshBuilder& mb, SubMeshDesc& desc) {
     };
 
     std::vector<RingSpec> rings;
-    rings.reserve(static_cast<std::size_t>(kCapRings * 2 + 2));
+    rings.reserve(static_cast<std::size_t>(cap_rings * 2 + 2));
 
     // Bottom hemisphere (phi from 0 to pi/2)
-    for (int i = 0; i <= kCapRings; ++i) {
-        const float phi = (static_cast<float>(i) / static_cast<float>(kCapRings)) * (0.5f * kPi);
+    for (int i = 0; i <= cap_rings; ++i) {
+        const float phi = (static_cast<float>(i) / static_cast<float>(cap_rings)) * (0.5f * kPi);
         const float sn = std::sin(phi);
         const float cs = std::cos(phi);
         rings.push_back(RingSpec{kBodyLow - kRadius * cs, kRadius * sn, -cs, sn});
     }
     // Top hemisphere (phi from pi/2 to pi)
-    for (int i = 0; i <= kCapRings; ++i) {
-        const float phi = 0.5f * kPi + (static_cast<float>(i) / static_cast<float>(kCapRings)) * (0.5f * kPi);
+    for (int i = 0; i <= cap_rings; ++i) {
+        const float phi = 0.5f * kPi + (static_cast<float>(i) / static_cast<float>(cap_rings)) * (0.5f * kPi);
         const float sn = std::sin(phi);
         const float cs = std::cos(phi);
         rings.push_back(RingSpec{kBodyHigh - kRadius * cs, kRadius * sn, -cs, sn});
     }
 
     const int ring_count = static_cast<int>(rings.size());
-    const int stride = kSlices + 1;
+    const int stride = slices + 1;
     for (int r = 0; r < ring_count; ++r) {
         const auto& spec = rings[static_cast<std::size_t>(r)];
-        for (int s = 0; s <= kSlices; ++s) {
-            const float theta = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
+        for (int s = 0; s <= slices; ++s) {
+            const float theta = (static_cast<float>(s) / static_cast<float>(slices)) * kTwoPi;
             const float ct = std::cos(theta);
             const float st = std::sin(theta);
             const glm::vec3 pos{spec.r * ct, spec.y, spec.r * st};
@@ -105,7 +103,7 @@ void build_capsule(MeshBuilder& mb, SubMeshDesc& desc) {
 
     // Outward CCW winding verified for (theta -> +Z, ring -> +Y)
     for (int r = 0; r < ring_count - 1; ++r) {
-        for (int s = 0; s < kSlices; ++s) {
+        for (int s = 0; s < slices; ++s) {
             const auto i00 = static_cast<std::uint32_t>(r * stride + s);
             const auto i10 = static_cast<std::uint32_t>(r * stride + (s + 1));
             const auto i01 = static_cast<std::uint32_t>((r + 1) * stride + s);
@@ -124,70 +122,113 @@ void build_capsule(MeshBuilder& mb, SubMeshDesc& desc) {
     mb.end_submesh(desc);
 }
 
-// Helper for 4-sided tapered frustums with optional flat top/bottom caps
-void append_tapered_box(
+constexpr int kMaxPrismSides = 16;
+
+void fill_prism_ring(
+    std::array<glm::vec3, kMaxPrismSides>& out_pts,
+    int sides,
+    float y,
+    float radius) {
+    // Anchor s=0 at 3pi/4 so sides=4 aligns cleanly with world +-X/+-Z axes
+    constexpr float kStartAngle = 0.75f * kPi;
+    const float r_scale = (sides == 4) ? (radius * 1.41421356f) : radius;
+    for (int s = 0; s < sides; ++s) {
+        const float theta = kStartAngle - (static_cast<float>(s) / static_cast<float>(sides)) * kTwoPi;
+        out_pts[static_cast<std::size_t>(s)] = glm::vec3{r_scale * std::cos(theta), y, r_scale * std::sin(theta)};
+    }
+}
+
+// Helper for N-sided tapered frustums with optional flat top/bottom caps (outward CCW)
+void append_tapered_prism(
     MeshBuilder& mb,
     std::int32_t base_v,
+    int sides,
     float y0,
     float y1,
-    float half_w0,
-    float half_w1,
+    float r0,
+    float r1,
     bool cap_bottom,
     bool cap_top) {
-    const glm::vec3 b0{-half_w0, y0,  half_w0};
-    const glm::vec3 b1{ half_w0, y0,  half_w0};
-    const glm::vec3 b2{ half_w0, y0, -half_w0};
-    const glm::vec3 b3{-half_w0, y0, -half_w0};
+    std::array<glm::vec3, kMaxPrismSides> bot{};
+    std::array<glm::vec3, kMaxPrismSides> top{};
+    fill_prism_ring(bot, sides, y0, r0);
+    fill_prism_ring(top, sides, y1, r1);
 
-    const glm::vec3 t0{-half_w1, y1,  half_w1};
-    const glm::vec3 t1{ half_w1, y1,  half_w1};
-    const glm::vec3 t2{ half_w1, y1, -half_w1};
-    const glm::vec3 t3{-half_w1, y1, -half_w1};
-
-    mb.push_flat_quad(b0, b1, t1, t0, base_v);  // +Z front
-    mb.push_flat_quad(b1, b2, t2, t1, base_v);  // +X right
-    mb.push_flat_quad(b2, b3, t3, t2, base_v);  // -Z back
-    mb.push_flat_quad(b3, b0, t0, t3, base_v);  // -X left
+    for (int s = 0; s < sides; ++s) {
+        const int next = (s + 1) % sides;
+        mb.push_flat_quad(
+            bot[static_cast<std::size_t>(s)],
+            bot[static_cast<std::size_t>(next)],
+            top[static_cast<std::size_t>(next)],
+            top[static_cast<std::size_t>(s)],
+            base_v);
+    }
 
     if (cap_bottom) {
-        mb.push_flat_quad(b3, b2, b1, b0, base_v);  // -Y bottom
+        for (int s = 1; s < sides - 1; ++s) {
+            mb.push_flat_tri(
+                bot[0],
+                bot[static_cast<std::size_t>(s + 1)],
+                bot[static_cast<std::size_t>(s)],
+                base_v);
+        }
     }
     if (cap_top) {
-        mb.push_flat_quad(t0, t1, t2, t3, base_v);  // +Y top
+        for (int s = 1; s < sides - 1; ++s) {
+            mb.push_flat_tri(
+                top[0],
+                top[static_cast<std::size_t>(s)],
+                top[static_cast<std::size_t>(s + 1)],
+                base_v);
+        }
+    }
+}
+
+void append_pyramid_cap(MeshBuilder& mb, std::int32_t base_v, int sides, float y_base, float y_apex, float radius) {
+    std::array<glm::vec3, kMaxPrismSides> ring{};
+    fill_prism_ring(ring, sides, y_base, radius);
+    const glm::vec3 apex{0.0f, y_apex, 0.0f};
+    for (int s = 0; s < sides; ++s) {
+        const int next = (s + 1) % sides;
+        mb.push_flat_tri(ring[static_cast<std::size_t>(s)], ring[static_cast<std::size_t>(next)], apex, base_v);
     }
 }
 
 // Mesh 1: Stepped Obelisk / Pillar (y in [0.0, 2.65])
-void build_obelisk(MeshBuilder& mb, SubMeshDesc& desc) {
+void build_obelisk_lod(MeshBuilder& mb, SubMeshDesc& desc, int lod) {
     desc = mb.begin_submesh();
-    // Base plinth
-    append_tapered_box(mb, desc.base_vertex, 0.0f, 0.35f, 0.56f, 0.48f, true, true);
-    // Tapered shaft
-    append_tapered_box(mb, desc.base_vertex, 0.35f, 2.15f, 0.40f, 0.25f, false, false);
-
-    // Pyramidion apex cap
-    const glm::vec3 p0{-0.25f, 2.15f,  0.25f};
-    const glm::vec3 p1{ 0.25f, 2.15f,  0.25f};
-    const glm::vec3 p2{ 0.25f, 2.15f, -0.25f};
-    const glm::vec3 p3{-0.25f, 2.15f, -0.25f};
-    const glm::vec3 apex{0.0f, 2.65f, 0.0f};
-    mb.push_flat_tri(p0, p1, apex, desc.base_vertex);
-    mb.push_flat_tri(p1, p2, apex, desc.base_vertex);
-    mb.push_flat_tri(p2, p3, apex, desc.base_vertex);
-    mb.push_flat_tri(p3, p0, apex, desc.base_vertex);
-
+    if (lod == 0) {
+        // LOD0 (84 tris): 12-sided plinth + chamfered collar + tapered shaft + apex
+        append_tapered_prism(mb, desc.base_vertex, 12, 0.0f, 0.35f, 0.56f, 0.48f, false, false);
+        append_tapered_prism(mb, desc.base_vertex, 12, 0.35f, 0.50f, 0.48f, 0.40f, false, false);
+        append_tapered_prism(mb, desc.base_vertex, 12, 0.50f, 2.15f, 0.40f, 0.25f, false, false);
+        append_pyramid_cap(mb, desc.base_vertex, 12, 2.15f, 2.65f, 0.25f);
+    } else if (lod == 1) {
+        // LOD1 (38 tris): 6-sided plinth + shaft + apex
+        append_tapered_prism(mb, desc.base_vertex, 6, 0.0f, 0.35f, 0.56f, 0.48f, true, true);
+        append_tapered_prism(mb, desc.base_vertex, 6, 0.35f, 2.15f, 0.40f, 0.25f, false, false);
+        append_pyramid_cap(mb, desc.base_vertex, 6, 2.15f, 2.65f, 0.25f);
+    } else {
+        // LOD2 (12 tris): 4-sided ultra-low silhouette shaft + apex
+        append_tapered_prism(mb, desc.base_vertex, 4, 0.0f, 2.15f, 0.44f, 0.25f, false, false);
+        append_pyramid_cap(mb, desc.base_vertex, 4, 2.15f, 2.65f, 0.25f);
+    }
     mb.end_submesh(desc);
 }
 
 // Mesh 2: Chamfered Crate / Monolith (y in [0.0, 1.80])
-void build_monolith(MeshBuilder& mb, SubMeshDesc& desc) {
+void build_monolith_lod(MeshBuilder& mb, SubMeshDesc& desc, int lod) {
     desc = mb.begin_submesh();
-    // Lower chamfer
-    append_tapered_box(mb, desc.base_vertex, 0.0f, 0.16f, 0.44f, 0.56f, true, false);
-    // Main armored block
-    append_tapered_box(mb, desc.base_vertex, 0.16f, 1.56f, 0.56f, 0.54f, false, false);
-    // Upper bevel crown
-    append_tapered_box(mb, desc.base_vertex, 1.56f, 1.80f, 0.54f, 0.40f, false, true);
+    if (lod <= 1) {
+        const int sides = (lod == 0) ? 8 : 4;  // LOD0: 76 tris, LOD1: 36 tris
+        append_tapered_prism(mb, desc.base_vertex, sides, 0.0f, 0.16f, 0.44f, 0.56f, true, false);
+        append_tapered_prism(mb, desc.base_vertex, sides, 0.16f, 0.86f, 0.56f, 0.55f, false, false);
+        append_tapered_prism(mb, desc.base_vertex, sides, 0.86f, 1.56f, 0.55f, 0.54f, false, false);
+        append_tapered_prism(mb, desc.base_vertex, sides, 1.56f, 1.80f, 0.54f, 0.40f, false, true);
+    } else {
+        // LOD2 (12 tris): clean low-poly 4-sided crate box silhouette
+        append_tapered_prism(mb, desc.base_vertex, 4, 0.0f, 1.80f, 0.54f, 0.48f, true, true);
+    }
     mb.end_submesh(desc);
 }
 
@@ -208,12 +249,23 @@ bool MeshLibrary::create() {
     destroy();
 
     MeshBuilder mb;
-    mb.vertices.reserve(1024);
-    mb.indices.reserve(2048);
+    mb.vertices.reserve(2048);
+    mb.indices.reserve(2560);
 
-    build_capsule(mb, submeshes_[0]);
-    build_obelisk(mb, submeshes_[1]);
-    build_monolith(mb, submeshes_[2]);
+    // Family 0: Pawn / Capsule (252 -> 112 -> 36 triangles)
+    build_capsule(mb, submeshes_[0], 14, 4);
+    build_capsule(mb, submeshes_[1], 8, 3);
+    build_capsule(mb, submeshes_[2], 6, 1);
+
+    // Family 1: Obelisk / Pillar (84 -> 38 -> 12 triangles)
+    build_obelisk_lod(mb, submeshes_[3], 0);
+    build_obelisk_lod(mb, submeshes_[4], 1);
+    build_obelisk_lod(mb, submeshes_[5], 2);
+
+    // Family 2: Crate / Monolith (76 -> 36 -> 12 triangles)
+    build_monolith_lod(mb, submeshes_[6], 0);
+    build_monolith_lod(mb, submeshes_[7], 1);
+    build_monolith_lod(mb, submeshes_[8], 2);
 
     gl::CreateVertexArrays(1, &vao_);
     gl::CreateBuffers(1, &vbo_);

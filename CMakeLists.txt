@@ -287,6 +287,7 @@ set(IRIGE_RUNTIME_SOURCES
     src/audio/audio_playback.cpp
     src/rhi/framebuffer.cpp
     src/rhi/gl_loader.cpp
+    src/rhi/gpu_cull_pass.cpp
     src/rhi/instanced_pass.cpp
     src/rhi/mesh_library.cpp
     src/rhi/mesh_pass.cpp

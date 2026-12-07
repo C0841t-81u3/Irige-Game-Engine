@@ -1,0 +1,74 @@
+#version 450 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct RawInstance {
+    vec4 pos_scale;               // x, y, z, scale
+    vec4 color_roughness;         // r, g, b, roughness
+    vec4 yaw_mesh_radius_flags;   // yaw, mesh_id, radius, flags
+};
+
+struct InstanceData {
+    mat4 model;
+    vec4 colorRoughness;
+};
+
+layout(std430, binding = 0) readonly buffer RawBuffer {
+    RawInstance raw_instances[];
+};
+
+layout(std430, binding = 1) readonly buffer VisBuffer {
+    uint vis[];
+};
+
+layout(std430, binding = 2) readonly buffer BucketStateBuffer {
+    uint bucket_counts[16];
+    uint bucket_bases[16];
+};
+
+layout(std430, binding = 5) writeonly buffer OutInstanceBuffer {
+    InstanceData out_instances[];
+};
+
+uniform uint uEntityCount;
+uniform uint uMaxOutput;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uEntityCount) {
+        return;
+    }
+
+    uint tag = vis[idx];
+    if ((tag & 0x80000000u) == 0u) {
+        return;
+    }
+
+    uint bucket = (tag >> 24) & 0x7Fu;
+    if (bucket >= 9u) {
+        return;
+    }
+
+    uint local_slot = tag & 0x00FFFFFFu;
+    uint out_idx = bucket_bases[bucket] + local_slot;
+    if (out_idx >= uMaxOutput) {
+        return;
+    }
+
+    RawInstance inst = raw_instances[idx];
+    float s = inst.pos_scale.w;
+    float yaw = inst.yaw_mesh_radius_flags.x;
+    float sn = sin(yaw);
+    float cs = cos(yaw);
+
+    // Column-major transform matching Irige CPU culling layout
+    mat4 model = mat4(
+        vec4(s * cs,  0.0, -s * sn, 0.0),
+        vec4(0.0,     s,    0.0,    0.0),
+        vec4(s * sn,  0.0,  s * cs, 0.0),
+        vec4(inst.pos_scale.xyz,    1.0)
+    );
+
+    out_instances[out_idx].model = model;
+    out_instances[out_idx].colorRoughness = inst.color_roughness;
+}

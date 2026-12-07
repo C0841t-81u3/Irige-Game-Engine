@@ -212,6 +212,32 @@ std::uint32_t ShadowPass::draw_instanced(
     return 1u;
 }
 
+std::uint32_t ShadowPass::draw_instanced_external_indirect(
+    InstancedPass& instanced_pass,
+    const MeshLibrary& meshes,
+    std::uint32_t ssbo_buf,
+    std::size_t ssbo_offset,
+    std::size_t ssbo_size,
+    std::uint32_t indirect_buf,
+    std::size_t indirect_offset,
+    std::size_t cmd_count) const noexcept {
+    if (!is_valid() || cmd_count == 0u || ssbo_buf == 0u || indirect_buf == 0u || ssbo_size == 0u) {
+        return 0u;
+    }
+    gl::ProgramUniformMatrix4fv(instanced_prog_, u_instanced_lvp_, 1, GL_FALSE, glm::value_ptr(current_lvp_));
+    gl::UseProgram(instanced_prog_);
+    instanced_pass.dispatch_external_indirect(
+        meshes,
+        ssbo_buf,
+        ssbo_offset,
+        ssbo_size,
+        indirect_buf,
+        indirect_offset,
+        cmd_count);
+    gl::UseProgram(0);
+    return 1u;
+}
+
 std::uint32_t ShadowPass::draw_instanced_submesh(
     InstancedPass& instanced_pass,
     const MeshLibrary& meshes,

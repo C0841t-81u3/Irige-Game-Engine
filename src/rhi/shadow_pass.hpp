@@ -53,6 +53,15 @@ public:
         std::span<const IrigeInstanceData> shadow_instances,
         std::span<const IrigeDrawBucket> buckets,
         std::span<DrawElementsIndirectCommand> cmd_scratch) const noexcept;
+    std::uint32_t draw_instanced_external_indirect(
+        InstancedPass& instanced_pass,
+        const MeshLibrary& meshes,
+        std::uint32_t ssbo_buf,
+        std::size_t ssbo_offset,
+        std::size_t ssbo_size,
+        std::uint32_t indirect_buf,
+        std::size_t indirect_offset,
+        std::size_t cmd_count) const noexcept;
     std::uint32_t draw_instanced_submesh(
         InstancedPass& instanced_pass,
         const MeshLibrary& meshes,
