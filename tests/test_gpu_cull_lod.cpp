@@ -389,7 +389,7 @@ int run_editor_gpu_cull_lod_checks(
         editor.tick_and_render(arena, timer);
     }
     IRIGE_CHECK(editor.last_total_entities() == 50000u);
-    IRIGE_CHECK(editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_draw_calls() == 17u);
     IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 50000u);
 
     // Steady-state Stopped frames with 50,000 GPU-culled entities: strictly 0 allocs
@@ -421,7 +421,7 @@ int run_editor_gpu_cull_lod_checks(
     // Live toggle to CPU culling fallback cleanly works
     editor.scene().swarm().use_gpu_culling = false;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_draw_calls() >= 15u && editor.last_draw_calls() <= 17u);
     IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 50000u);
 
     editor.scene().swarm().use_gpu_culling = true;

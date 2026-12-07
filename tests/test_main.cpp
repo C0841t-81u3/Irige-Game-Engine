@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
     if (test_native_script_host_and_hot_reload(exe_dir) != 0) return 1;
     if (test_ecs_10k_cull_and_pack() != 0) return 1;
     if (test_gpu_cull_lod_headless(project_root) != 0) return 1;
+    if (test_csm_sky_ibl_headless(project_root) != 0) return 1;
     if (test_scene_serialization(project_root) != 0) return 1;
     if (test_viewport_picking() != 0) return 1;
     if (test_project_manager(project_root) != 0) return 1;
@@ -154,6 +155,7 @@ int main(int argc, char** argv) {
 
     int rc = 0;
     if (test_rhi_passes(project_root, gl) != 0) rc = 1;
+    if (rc == 0 && test_csm_sky_ibl_gpu(exe_dir, project_root, gl) != 0) rc = 1;
     if (rc == 0 && test_gpu_cull_lod_gpu(project_root, gl) != 0) rc = 1;
     if (rc == 0 && test_gltf_compression_and_streaming_gpu(project_root, gl) != 0) rc = 1;
     if (rc == 0 && test_editor_workspace(exe_dir, project_root, gl) != 0) rc = 1;

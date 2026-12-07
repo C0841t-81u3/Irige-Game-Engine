@@ -85,13 +85,13 @@ int test_editor_workspace(
     }
     IRIGE_CHECK(editor.viewport_framebuffer().is_valid());
     IRIGE_CHECK(editor.viewport_framebuffer().width() > 100 && editor.viewport_framebuffer().height() > 100);
-    IRIGE_CHECK(editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_draw_calls() == 17u);
     IRIGE_CHECK(editor.last_total_entities() == 10000u);
     IRIGE_CHECK(editor.last_visible_entities() > 0u && editor.last_visible_entities() < 10000u);
 
     editor.scene().swarm().frustum_culling = false;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_visible_entities() == 10000u && editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_visible_entities() == 10000u && editor.last_draw_calls() == 17u);
     editor.scene().swarm().frustum_culling = true;
     editor.tick_and_render(arena, timer);
 
@@ -117,14 +117,14 @@ int test_editor_workspace(
     editor.scene().swarm().entity_count = 0u;
     editor.respawn_swarm();
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_total_entities() == 0u && editor.last_visible_entities() == 0u && editor.last_draw_calls() == 6u);
+    IRIGE_CHECK(editor.last_total_entities() == 0u && editor.last_visible_entities() == 0u && editor.last_draw_calls() == 13u);
 
     editor.scene().swarm().entity_count = IRIGE_ECS_MAX_ENTITIES;
     editor.scene().swarm().frustum_culling = false;
     editor.respawn_swarm();
     editor.tick_and_render(arena, timer);
     IRIGE_CHECK(editor.last_total_entities() == IRIGE_ECS_MAX_ENTITIES);
-    IRIGE_CHECK(editor.last_visible_entities() == IRIGE_ECS_MAX_ENTITIES && editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_visible_entities() == IRIGE_ECS_MAX_ENTITIES && editor.last_draw_calls() == 17u);
 
     editor.scene().swarm().entity_count = 10000u;
     editor.scene().swarm().frustum_culling = true;
@@ -134,10 +134,10 @@ int test_editor_workspace(
 
     editor.scene().find_node(editor.scene().swarm_node_id())->active = false;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 6u && editor.last_visible_entities() == 0u);
+    IRIGE_CHECK(editor.last_draw_calls() == 13u && editor.last_visible_entities() == 0u);
     editor.scene().find_node(editor.scene().swarm_node_id())->active = true;
     editor.tick_and_render(arena, timer);
-    IRIGE_CHECK(editor.last_draw_calls() == 8u);
+    IRIGE_CHECK(editor.last_draw_calls() == 17u);
 
     const glm::vec3 cam_before_input = editor.camera().position;
     ImGui::GetIO().AddInputCharacter('w');
