@@ -1,6 +1,9 @@
 //! C11 ABI boundary functions for `IrigeEcsWorld` lifecycle, stepping, and culling.
 
-use crate::culling::{cull_and_pack_world, IrigeDrawBucket, IrigeInstanceData};
+use crate::culling::{
+    cull_and_pack_world, pack_raw_instances_world, IrigeDrawBucket, IrigeGpuRawInstance,
+    IrigeInstanceData,
+};
 use crate::ecs::{IrigeEcsWorld, MAX_ENTITIES};
 
 /// Allocates a fixed-capacity Rust SoA ECS world once (`0` -> `IRIGE_ECS_MAX_ENTITIES`).
@@ -180,6 +183,21 @@ pub unsafe extern "C" fn irige_ecs_cull_and_pack(
             bucket_count,
         )
     }
+}
+
+/// Packs all active entities in `world` into compact 48-byte `IrigeGpuRawInstance` records
+/// for GPU compute frustum culling & LOD compaction with zero heap allocations.
+///
+/// # Safety
+/// - If `world` is non-null, it must point to a valid `IrigeEcsWorld`.
+/// - `out_buf` must point to at least `capacity` writable `IrigeGpuRawInstance` elements.
+#[no_mangle]
+pub unsafe extern "C" fn irige_ecs_pack_raw_instances(
+    world: *const IrigeEcsWorld,
+    out_buf: *mut IrigeGpuRawInstance,
+    capacity: u32,
+) -> u32 {
+    unsafe { pack_raw_instances_world(world, out_buf, capacity) }
 }
 
 #[cfg(test)]

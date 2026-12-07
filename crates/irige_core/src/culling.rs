@@ -1,6 +1,7 @@
 //! Frustum culling and contiguous GPU instance packing with zero heap allocations.
 
 use crate::ecs::{IrigeEcsWorld, ENTITY_FLAG_ACTIVE, MAX_ENTITIES};
+use crate::pool::CACHE_LINE_ENTITIES;
 
 const MAX_BUCKETS: usize = 16;
 
@@ -12,6 +13,15 @@ pub struct IrigeInstanceData {
     pub color_roughness: [f32; 4],
 }
 
+/// Compact 48-byte raw entity descriptor uploaded to GPU compute culling SSBO.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IrigeGpuRawInstance {
+    pub pos_scale: [f32; 4],
+    pub color_roughness: [f32; 4],
+    pub yaw_mesh_radius_flags: [f32; 4],
+}
+
 /// Contiguous per-mesh instance slice produced by `irige_ecs_cull_and_pack`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -21,6 +31,7 @@ pub struct IrigeDrawBucket {
 }
 
 const _: () = assert!(core::mem::size_of::<IrigeInstanceData>() == 80);
+const _: () = assert!(core::mem::size_of::<IrigeGpuRawInstance>() == 48);
 const _: () = assert!(core::mem::size_of::<IrigeDrawBucket>() == 8);
 
 /// Clears output buckets and packs visible entities grouped by `mesh_id`.
@@ -195,6 +206,68 @@ pub(crate) unsafe fn cull_and_pack_world(
     total_packed
 }
 
+struct PtrMutRaw(*mut IrigeGpuRawInstance);
+unsafe impl Send for PtrMutRaw {}
+unsafe impl Sync for PtrMutRaw {}
+
+struct RawPackCtx<'a> {
+    world: &'a IrigeEcsWorld,
+    out_ptr: PtrMutRaw,
+}
+
+fn pack_raw_chunk(ctx: &RawPackCtx<'_>, start: usize, end: usize) {
+    let w = ctx.world;
+    let chunk_len = end - start;
+    // SAFETY: WorkerPool / caller guarantees `[start, end)` chunks are disjoint and within `capacity`.
+    let out = unsafe { core::slice::from_raw_parts_mut(ctx.out_ptr.0.add(start), chunk_len) };
+    for offset in 0..chunk_len {
+        let i = start + offset;
+        let sc = w.scale[i];
+        out[offset] = IrigeGpuRawInstance {
+            pos_scale: [w.pos_x[i], w.pos_y[i], w.pos_z[i], sc],
+            color_roughness: [w.color_r[i], w.color_g[i], w.color_b[i], w.roughness[i]],
+            yaw_mesh_radius_flags: [
+                w.yaw[i],
+                w.mesh_id[i] as f32,
+                sc * 1.65,
+                w.flags[i] as f32,
+            ],
+        };
+    }
+}
+
+/// Packs active SoA entities into compact 48-byte `IrigeGpuRawInstance` entries in parallel
+/// with zero heap allocations for GPU compute culling & LOD compaction.
+///
+/// # Safety
+/// - `out_buf` must point to at least `capacity` writable `IrigeGpuRawInstance` elements.
+pub(crate) unsafe fn pack_raw_instances_world(
+    world: *const IrigeEcsWorld,
+    out_buf: *mut IrigeGpuRawInstance,
+    capacity: u32,
+) -> u32 {
+    let Some(w) = (unsafe { world.as_ref() }) else {
+        return 0;
+    };
+    if w.count == 0 || out_buf.is_null() || capacity == 0 {
+        return 0;
+    }
+
+    let n = w.count.min(capacity as usize).min(MAX_ENTITIES);
+    let ctx = RawPackCtx {
+        world: w,
+        out_ptr: PtrMutRaw(out_buf),
+    };
+
+    if let Some(pool) = w.pool.as_ref() {
+        pool.parallel_for_aligned(n, CACHE_LINE_ENTITIES, 2048, &ctx, pack_raw_chunk);
+    } else {
+        pack_raw_chunk(&ctx, 0, n);
+    }
+
+    n as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +352,44 @@ mod tests {
             assert_eq!(buckets[2].base_instance, 3);
             assert_eq!(buckets[2].instance_count, 1);
 
+            irige_ecs_destroy(world);
+        }
+    }
+
+    #[test]
+    fn ecs_50k_spawn_step_and_pack_raw_instances() {
+        use crate::{
+            irige_ecs_capacity, irige_ecs_pack_raw_instances, irige_ecs_spawn_grid, irige_ecs_step,
+        };
+        assert_eq!(core::mem::size_of::<IrigeGpuRawInstance>(), 48);
+        assert_eq!(MAX_ENTITIES, 65_536);
+
+        let world = irige_ecs_create(0);
+        assert!(!world.is_null());
+        unsafe {
+            assert_eq!(irige_ecs_capacity(world), 65_536);
+            let spawned = irige_ecs_spawn_grid(world, 50_000, 128.0, 12.0, 42, 4, 2026);
+            assert_eq!(spawned, 50_000);
+            irige_ecs_step(world, 1.0 / 60.0, 60.0, 1.0, 128.0, 12.0, 42);
+
+            let mut raw = vec![IrigeGpuRawInstance::default(); 50_000];
+            let packed = irige_ecs_pack_raw_instances(world, raw.as_mut_ptr(), 50_000);
+            assert_eq!(packed, 50_000);
+
+            let mut mesh_seen = [0u32; 3];
+            for r in &raw {
+                assert!(r.pos_scale[3] > 0.0);
+                assert!((r.yaw_mesh_radius_flags[2] - r.pos_scale[3] * 1.65).abs() < 1e-5);
+                let mesh_id = r.yaw_mesh_radius_flags[1] as usize;
+                assert!(mesh_id < 3);
+                mesh_seen[mesh_id] += 1;
+                assert_eq!(r.yaw_mesh_radius_flags[3] as u32, ENTITY_FLAG_ACTIVE);
+            }
+            assert!(mesh_seen[0] > 0 && mesh_seen[1] > 0 && mesh_seen[2] > 0);
+            assert_eq!(
+                irige_ecs_pack_raw_instances(core::ptr::null(), raw.as_mut_ptr(), 50_000),
+                0
+            );
             irige_ecs_destroy(world);
         }
     }

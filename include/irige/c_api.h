@@ -12,10 +12,13 @@ extern "C" {
 #define IRIGE_C_ABI_VERSION 1u
 
 /** Fixed upper bound on entities per Rust SoA ECS world. */
-#define IRIGE_ECS_MAX_ENTITIES 16384u
+#define IRIGE_ECS_MAX_ENTITIES 65536u
 
 /** Number of procedural mesh buckets in the Stage 3 megabuffer. */
 #define IRIGE_ECS_MESH_COUNT 3u
+
+/** Number of LOD tiers packed per procedural mesh family. */
+#define IRIGE_ECS_LOD_COUNT 3u
 
 /** Fixed upper bound on static OBB colliders in IrigePhysicsWorld. */
 #define IRIGE_PHYSICS_MAX_COLLIDERS 1024u
@@ -61,6 +64,13 @@ typedef struct IrigeInstanceData {
     float model[16];
     float color_roughness[4];
 } IrigeInstanceData;
+
+/** Compact 48-byte raw entity descriptor for GPU compute culling & LOD compaction. */
+typedef struct IrigeGpuRawInstance {
+    float pos_scale[4];
+    float color_roughness[4];
+    float yaw_mesh_radius_flags[4];
+} IrigeGpuRawInstance;
 
 /** Contiguous per-mesh instance slice produced by irige_ecs_cull_and_pack(). */
 typedef struct IrigeDrawBucket {
@@ -174,6 +184,16 @@ uint32_t irige_ecs_cull_and_pack(
     uint32_t out_capacity,
     IrigeDrawBucket* out_buckets,
     uint32_t bucket_count);
+
+/**
+ * Packs active ECS entities as compact 48-byte raw GPU descriptors (`out_buf`) without CPU culling
+ * or matrix construction so an OpenGL 4.5 compute pass can cull, select LODs, and compact on GPU.
+ * Performs zero heap allocations. Returns the number of packed entities.
+ */
+uint32_t irige_ecs_pack_raw_instances(
+    const IrigeEcsWorld* world,
+    IrigeGpuRawInstance* out_buf,
+    uint32_t capacity);
 
 /** Opaque handle to a pre-allocated Rust 2D Spatial-Hash physics world. */
 typedef struct IrigePhysicsWorld IrigePhysicsWorld;
