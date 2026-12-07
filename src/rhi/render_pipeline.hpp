@@ -15,6 +15,7 @@
 #include "irige/script_api.h"
 #include "rhi/bone_palette_buffer.hpp"
 #include "rhi/framebuffer.hpp"
+#include "rhi/gpu_cull_pass.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
 #include "rhi/mesh_pass.hpp"
@@ -171,6 +172,7 @@ public:
     [[nodiscard]] const Framebuffer& viewport_framebuffer() const noexcept { return viewport_fbo_; }
     [[nodiscard]] const ShadowPass& shadow_pass() const noexcept { return shadow_pass_; }
     [[nodiscard]] const InstancedPass& instanced_pass() const noexcept { return instanced_pass_; }
+    [[nodiscard]] const GpuCullPass& gpu_cull_pass() const noexcept { return gpu_cull_pass_; }
     [[nodiscard]] const MeshPass& mesh_pass() const noexcept { return mesh_pass_; }
     [[nodiscard]] const MeshLibrary& mesh_library() const noexcept { return mesh_library_; }
     [[nodiscard]] assets::AssetStreamer& asset_streamer() noexcept { return asset_streamer_; }
@@ -224,6 +226,8 @@ private:
     Framebuffer viewport_fbo_{};
     MeshLibrary mesh_library_{};
     InstancedPass instanced_pass_{};
+    GpuCullPass gpu_cull_pass_{};
+    std::uint32_t last_gpu_cull_entities_{0u};
     ShadowPass shadow_pass_{};
     MeshPass mesh_pass_{};
     BonePaletteBuffer bone_palette_{};

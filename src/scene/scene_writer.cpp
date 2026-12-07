@@ -185,6 +185,9 @@ std::string SceneSerializer::serialize_to_string(
     oss << "[swarm]\n";
     oss << "entity_count = " << sw.entity_count << "\n";
     oss << "frustum_culling = " << (sw.frustum_culling ? "true" : "false") << "\n";
+    oss << "use_gpu_culling = " << (sw.use_gpu_culling ? "true" : "false") << "\n";
+    oss << "lod1_distance = " << sw.lod1_distance << "\n";
+    oss << "lod2_distance = " << sw.lod2_distance << "\n";
     oss << "sim_speed = " << sw.sim_speed << "\n";
     oss << "spawn_seed = " << sw.spawn_seed << "\n";
 

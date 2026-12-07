@@ -18,6 +18,7 @@ ImVec4 profiler_bar_color(core::ProfilePass pass) noexcept {
         case core::ProfilePass::Animation:   return ImVec4(0.92f, 0.72f, 0.28f, 0.92f);
         case core::ProfilePass::Audio:       return ImVec4(0.84f, 0.48f, 0.78f, 0.92f);
         case core::ProfilePass::CullAndPack: return ImVec4(0.55f, 0.48f, 0.84f, 0.92f);
+        case core::ProfilePass::GpuCull:     return ImVec4(0.32f, 0.78f, 0.82f, 0.92f);
         case core::ProfilePass::ShadowPass:  return ImVec4(0.85f, 0.63f, 0.25f, 0.92f);
         case core::ProfilePass::ColorPass:   return ImVec4(0.86f, 0.42f, 0.30f, 0.92f);
         case core::ProfilePass::EditorUi:    return ImVec4(0.38f, 0.70f, 0.76f, 0.92f);
@@ -82,12 +83,13 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
     }
     ImGui::Separator();
 
-    constexpr std::array<core::ProfilePass, 9> kDisplayOrder{
+    constexpr std::array<core::ProfilePass, 10> kDisplayOrder{
         core::ProfilePass::EcsStep,
         core::ProfilePass::Physics,
         core::ProfilePass::Animation,
         core::ProfilePass::Audio,
         core::ProfilePass::CullAndPack,
+        core::ProfilePass::GpuCull,
         core::ProfilePass::ShadowPass,
         core::ProfilePass::ColorPass,
         core::ProfilePass::EditorUi,
@@ -137,16 +139,16 @@ void AssetConsolePanel::draw_profiler_tab(EditorContext& ctx) {
 
     if (ctx.pipeline) {
         const auto& inst = ctx.pipeline->instanced_pass();
+        const auto& gpu_cull = ctx.pipeline->gpu_cull_pass();
         const auto& sp = ctx.pipeline->shadow_pass();
         const std::size_t voices_playing = ctx.runtime ? ctx.runtime->audio_engine().playing_source_count() : 0u;
         const std::size_t voices_loaded = ctx.runtime ? ctx.runtime->audio_engine().loaded_source_count() : 0u;
-        char hw_buf[224];
+        char hw_buf[256];
         std::snprintf(hw_buf, sizeof(hw_buf),
-                      "Ring SSBO: %.2f MB (3x %zu KB, slice #%zu, align %zu B)  |  Shadow: %dx%d (%.2f MB)  |  Audio Voices: %zu / %zu",
+                      "Ring SSBO: %.2f MB (GPU Cull: %.2f MB, slice #%zu)  |  Shadow: %dx%d (%.2f MB)  |  Voices: %zu/%zu",
                       static_cast<double>(inst.vram_bytes()) / (1024.0 * 1024.0),
-                      inst.ssbo_frame_stride() / 1024u,
+                      static_cast<double>(gpu_cull.vram_bytes()) / (1024.0 * 1024.0),
                       inst.ring_frame(),
-                      inst.ssbo_offset_alignment(),
                       sp.resolution(),
                       sp.resolution(),
                       static_cast<double>(sp.vram_bytes()) / (1024.0 * 1024.0),

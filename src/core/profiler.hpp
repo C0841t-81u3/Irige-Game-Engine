@@ -16,6 +16,7 @@ enum class ProfilePass : std::size_t {
     Animation,
     Audio,
     CullAndPack,
+    GpuCull,
     ShadowPass,
     ColorPass,
     EditorUi,
@@ -32,6 +33,7 @@ inline constexpr std::size_t kProfilePassCount = static_cast<std::size_t>(Profil
         case ProfilePass::Animation:   return "Animation";
         case ProfilePass::Audio:       return "Audio";
         case ProfilePass::CullAndPack: return "Cull & Pack";
+        case ProfilePass::GpuCull:     return "GPU Cull";
         case ProfilePass::ShadowPass:  return "Shadow Pass";
         case ProfilePass::ColorPass:   return "Color Pass";
         case ProfilePass::EditorUi:    return "Editor UI";
