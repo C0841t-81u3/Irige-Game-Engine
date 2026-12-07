@@ -31,7 +31,7 @@ int test_editor_workspace(
     const fs::path test_history_file = fs::temp_directory_path(ec) / "irige_stage5_test_recent.txt";
     fs::remove(test_history_file, ec);
 
-    irige::core::LinearArena arena(8u * 1024u * 1024u);
+    irige::core::LinearArena arena(16u * 1024u * 1024u);
     irige::core::FrameTimer timer(1.0 / 60.0);
     irige::editor::EditorApp editor;
     IRIGE_CHECK(editor.init(
@@ -273,6 +273,12 @@ int test_editor_workspace(
     }
 
     if (run_editor_blender_ux_and_bridge_checks(editor, arena, timer, project_root) != 0) {
+        fs::remove(test_history_file, ec);
+        editor.shutdown();
+        return 1;
+    }
+
+    if (run_editor_gpu_cull_lod_checks(editor, arena, timer) != 0) {
         fs::remove(test_history_file, ec);
         editor.shutdown();
         return 1;

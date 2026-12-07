@@ -458,6 +458,7 @@ if(BUILD_TESTING)
         tests/test_editor_features.cpp
         tests/test_editor_runtime.cpp
         tests/test_editor_workspace.cpp
+        tests/test_gpu_cull_lod.cpp
         tests/test_main.cpp
         tests/test_physics_ecs.cpp
         tests/test_rhi_passes.cpp

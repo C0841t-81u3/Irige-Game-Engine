@@ -51,6 +51,8 @@ int test_scene_hierarchy_and_terrain_clamping();
 int test_scene_serialization(const std::filesystem::path& project_root);
 
 int test_ecs_10k_cull_and_pack();
+int test_gpu_cull_lod_headless(const std::filesystem::path& project_root);
+int test_gpu_cull_lod_gpu(const std::filesystem::path& project_root, GlTestContext& gl);
 int test_physics_spatial_hash_and_character();
 int test_frame_profiler_and_heightmap_ffi();
 int test_viewport_picking();
@@ -100,5 +102,10 @@ int run_editor_blender_ux_and_bridge_checks(
     irige::core::LinearArena& arena,
     irige::core::FrameTimer& timer,
     const std::filesystem::path& project_root);
+
+int run_editor_gpu_cull_lod_checks(
+    irige::editor::EditorApp& editor,
+    irige::core::LinearArena& arena,
+    irige::core::FrameTimer& timer);
 
 }  // namespace irige::tests
