@@ -14,12 +14,10 @@ layout(std430, binding = 0) readonly buffer InstanceBuffer {
 };
 
 uniform mat4 uViewProj;
-uniform mat4 uLightViewProj;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec4 vColorRoughness;
-out vec4 vLightSpacePos;
 
 void main() {
     uint idx = uint(gl_BaseInstanceARB + gl_InstanceID);
@@ -28,6 +26,5 @@ void main() {
     vWorldPos = worldPos.xyz;
     vNormal = normalize(mat3(inst.model) * aNormal);
     vColorRoughness = inst.colorRoughness;
-    vLightSpacePos = uLightViewProj * worldPos;
     gl_Position = uViewProj * worldPos;
 }

@@ -71,17 +71,9 @@ bool GLRenderer::init(const RendererInitDesc& desc) {
         return false;
     }
 
-    u_view_proj_       = gl::GetUniformLocation(program_, "uViewProj");
     u_model_           = gl::GetUniformLocation(program_, "uModel");
     u_normal_matrix_   = gl::GetUniformLocation(program_, "uNormalMatrix");
-    u_light_view_proj_ = gl::GetUniformLocation(program_, "uLightViewProj");
-    u_shadow_map_      = gl::GetUniformLocation(program_, "uShadowMap");
-    u_camera_pos_      = gl::GetUniformLocation(program_, "uCameraPos");
-    u_sun_dir_         = gl::GetUniformLocation(program_, "uSunDir");
-    u_sun_color_       = gl::GetUniformLocation(program_, "uSunColor");
-    u_fog_density_     = gl::GetUniformLocation(program_, "uFogDensity");
-    u_shadow_enabled_  = gl::GetUniformLocation(program_, "uShadowEnabled");
-    u_shadow_bias_     = gl::GetUniformLocation(program_, "uShadowBias");
+    common_uniforms_   = query_pbr_frame_uniforms(program_);
 
     gl::Enable(GL_DEPTH_TEST);
     gl::Enable(GL_CULL_FACE);
@@ -141,6 +133,12 @@ void GLRenderer::resize(int width, int height) noexcept {
 void GLRenderer::begin_frame() noexcept {
     // Restore 3D pipeline state cleanly after any preceding UI pass
     gl::Enable(GL_DEPTH_TEST);
+    if (gl::DepthFunc) {
+        gl::DepthFunc(GL_LESS);
+    }
+    if (gl::DepthMask) {
+        gl::DepthMask(GL_TRUE);
+    }
     gl::Enable(GL_CULL_FACE);
     gl::CullFace(GL_BACK);
     gl::FrontFace(GL_CCW);
@@ -158,7 +156,6 @@ void GLRenderer::draw_terrain(const FrameUniforms& frame) noexcept {
     if (!program_ || !vao_ || index_count_ == 0) {
         return;
     }
-    gl::ProgramUniformMatrix4fv(program_, u_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.view_proj));
     if (u_model_ >= 0) {
         gl::ProgramUniformMatrix4fv(program_, u_model_, 1, GL_FALSE, glm::value_ptr(frame.model));
     }
@@ -170,26 +167,7 @@ void GLRenderer::draw_terrain(const FrameUniforms& frame) noexcept {
             : glm::mat3(1.0f);
         gl::ProgramUniformMatrix3fv(program_, u_normal_matrix_, 1, GL_FALSE, glm::value_ptr(normal_mat));
     }
-    if (u_light_view_proj_ >= 0) {
-        gl::ProgramUniformMatrix4fv(program_, u_light_view_proj_, 1, GL_FALSE, glm::value_ptr(frame.light_view_proj));
-    }
-    if (u_shadow_map_ >= 0 && gl::ProgramUniform1i) {
-        gl::ProgramUniform1i(program_, u_shadow_map_, 3);
-    }
-    if (frame.shadow_map_texture != 0 && gl::BindTextureUnit) {
-        gl::BindTextureUnit(3, frame.shadow_map_texture);
-    }
-    if (u_shadow_enabled_ >= 0) {
-        const float enabled = (frame.shadow_map_texture != 0 && frame.shadow_enabled > 0.5f) ? 1.0f : 0.0f;
-        gl::ProgramUniform1f(program_, u_shadow_enabled_, enabled);
-    }
-    if (u_shadow_bias_ >= 0) {
-        gl::ProgramUniform1f(program_, u_shadow_bias_, frame.shadow_bias);
-    }
-    gl::ProgramUniform3fv(program_, u_camera_pos_, 1, glm::value_ptr(frame.camera_pos));
-    gl::ProgramUniform3fv(program_, u_sun_dir_, 1, glm::value_ptr(frame.sun_dir));
-    gl::ProgramUniform3fv(program_, u_sun_color_, 1, glm::value_ptr(frame.sun_color));
-    gl::ProgramUniform1f(program_, u_fog_density_, frame.fog_density);
+    bind_pbr_frame_uniforms(program_, common_uniforms_, frame);
 
     gl::UseProgram(program_);
     draw_terrain_geometry();

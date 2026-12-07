@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -25,10 +26,21 @@ struct ShadowShaderPaths {
     std::string skinned_mesh_vert{};
 };
 
-/// OpenGL 4.5 DSA directional depth shadow map pass (`1024 / 2048 / 4096`) with texel-snapped
-/// orthographic light projection and unified rendering across terrain, ECS entities, and glTF meshes.
+/// OpenGL 4.5 DSA 3-cascade directional depth shadow map pass (`GL_TEXTURE_2D_ARRAY`, `1024/2048/4096`)
+/// with practical logarithmic/linear frustum splits, texel-snapped orthographic projections,
+/// and unified shadow rendering across terrain, ECS entities, and glTF meshes.
 class ShadowPass {
 public:
+    static constexpr std::size_t kCascadeCount = 3u;
+
+    struct CascadeData {
+        std::array<glm::mat4, kCascadeCount> light_view_projs{
+            glm::mat4{1.0f}, glm::mat4{1.0f}, glm::mat4{1.0f}};
+        std::array<float, kCascadeCount> split_depths{22.0f, 85.0f, 260.0f};
+        std::array<float, kCascadeCount> ortho_radii{20.0f, 65.0f, 180.0f};
+        std::array<glm::vec3, kCascadeCount> focus_centers{};
+    };
+
     ShadowPass() = default;
     ~ShadowPass();
 
@@ -45,7 +57,23 @@ public:
         const glm::vec3& focus_center,
         float ortho_radius) const noexcept;
 
-    void begin(const glm::mat4& light_view_proj) noexcept;
+    /// Computes 3 practical logarithmic/linear frustum splits and texel-snapped cascade matrices
+    /// from the active camera view/projection parameters.
+    [[nodiscard]] CascadeData compute_cascade_splits_and_matrices(
+        const glm::vec3& sun_dir,
+        const glm::mat4& camera_view,
+        float fov_deg,
+        float aspect_ratio,
+        float near_plane,
+        float far_plane,
+        float lambda = 0.65f) const noexcept;
+
+    void set_last_cascades(const CascadeData& cascades) noexcept { last_cascades_ = cascades; }
+    [[nodiscard]] const CascadeData& last_cascades() const noexcept { return last_cascades_; }
+
+    void begin_cascade(std::size_t cascade_idx, const glm::mat4& light_view_proj) noexcept;
+    void begin(const glm::mat4& light_view_proj) noexcept { begin_cascade(0u, light_view_proj); }
+
     void draw_terrain(IRenderer& renderer, const glm::mat4& model_matrix) const noexcept;
     std::uint32_t draw_instanced(
         InstancedPass& instanced_pass,
@@ -76,23 +104,26 @@ public:
     void end() noexcept;
 
     [[nodiscard]] bool is_valid() const noexcept {
-        return fbo_ != 0 && depth_texture_ != 0 &&
+        return cascade_fbos_[0] != 0 && cascade_fbos_[1] != 0 && cascade_fbos_[2] != 0 &&
+               depth_texture_ != 0 &&
                terrain_prog_ != 0 && instanced_prog_ != 0 && mesh_prog_ != 0;
     }
     [[nodiscard]] std::uint32_t depth_texture() const noexcept { return depth_texture_; }
     [[nodiscard]] int resolution() const noexcept { return resolution_; }
+    [[nodiscard]] std::size_t cascade_count() const noexcept { return kCascadeCount; }
     [[nodiscard]] std::size_t vram_bytes() const noexcept {
         if (depth_texture_ == 0 || resolution_ <= 0) {
             return 0;
         }
-        return static_cast<std::size_t>(resolution_) * static_cast<std::size_t>(resolution_) * 4u;
+        return static_cast<std::size_t>(resolution_) * static_cast<std::size_t>(resolution_) *
+               4u * kCascadeCount;
     }
 
 private:
     bool create_framebuffer(int resolution) noexcept;
     void destroy_framebuffer() noexcept;
 
-    std::uint32_t fbo_{0};
+    std::array<std::uint32_t, kCascadeCount> cascade_fbos_{};
     std::uint32_t depth_texture_{0};
     int resolution_{2048};
 
@@ -113,6 +144,7 @@ private:
     mutable BonePaletteBuffer fallback_bones_{};
 
     glm::mat4 current_lvp_{1.0f};
+    CascadeData last_cascades_{};
 };
 
 }  // namespace irige::rhi

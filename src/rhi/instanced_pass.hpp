@@ -7,6 +7,7 @@
 
 #include "irige/c_api.h"
 #include "rhi/mesh_library.hpp"
+#include "rhi/pbr_uniforms.hpp"
 #include "rhi/renderer.hpp"
 
 namespace irige::rhi {
@@ -32,8 +33,8 @@ public:
     static constexpr std::size_t kMeshBuckets = IRIGE_ECS_MESH_COUNT;
     static constexpr std::size_t kTotalBuckets = MeshLibrary::kTotalSubmeshes;
     static constexpr std::size_t kRingFrames = 3u;
-    static constexpr std::size_t kMaxBatchesPerFrame = 8u;
-    static constexpr std::size_t kMaxFrameInstances = kMaxInstances * 2u + 512u;
+    static constexpr std::size_t kMaxBatchesPerFrame = 12u;
+    static constexpr std::size_t kMaxFrameInstances = kMaxInstances * 4u + 512u;
     static constexpr std::size_t kMaxFrameCommands = kTotalBuckets * kMaxBatchesPerFrame;
 
     InstancedPass() = default;
@@ -135,15 +136,7 @@ private:
     std::size_t active_ssbo_size_{0};
     std::size_t active_indirect_offset_{0};
 
-    int u_view_proj_{-1};
-    int u_light_view_proj_{-1};
-    int u_shadow_map_{-1};
-    int u_camera_pos_{-1};
-    int u_sun_dir_{-1};
-    int u_sun_color_{-1};
-    int u_fog_density_{-1};
-    int u_shadow_enabled_{-1};
-    int u_shadow_bias_{-1};
+    PbrFrameUniformLocations common_uniforms_{};
 };
 
 }  // namespace irige::rhi

@@ -20,6 +20,35 @@ int sanitize_shadow_resolution(int res) noexcept {
     return 4096;
 }
 
+glm::mat4 build_snapped_light_view_proj(
+    const glm::vec3& sun_dir,
+    const glm::vec3& focus_center,
+    float ortho_radius,
+    int resolution) noexcept {
+    const float radius = std::clamp(ortho_radius, 4.0f, 800.0f);
+    const float sun_len = glm::length(sun_dir);
+    const glm::vec3 dir = (sun_len > 1e-5f)
+        ? (sun_dir / sun_len)
+        : glm::normalize(glm::vec3{0.55f, 0.45f, 0.35f});
+    const glm::vec3 up = (std::abs(dir.y) > 0.98f)
+        ? glm::vec3{0.0f, 0.0f, 1.0f}
+        : glm::vec3{0.0f, 1.0f, 0.0f};
+
+    const glm::mat4 rot_view = glm::lookAt(glm::vec3{0.0f}, -dir, up);
+    glm::vec3 light_center = glm::vec3(rot_view * glm::vec4(focus_center, 1.0f));
+
+    // Texel-snap light-space coordinates so sub-texel camera motion produces zero shadow swimming
+    const float texel_world = (2.0f * radius) / static_cast<float>(std::max(resolution, 1));
+    light_center.x = std::round(light_center.x / texel_world) * texel_world;
+    light_center.y = std::round(light_center.y / texel_world) * texel_world;
+    light_center.z = std::round(light_center.z / texel_world) * texel_world;
+
+    const glm::mat4 snapped_view = glm::translate(glm::mat4{1.0f}, -light_center) * rot_view;
+    const float depth_half = std::max(320.0f, radius * 2.5f);
+    const glm::mat4 light_proj = glm::ortho(-radius, radius, -radius, radius, -depth_half, depth_half);
+    return light_proj * snapped_view;
+}
+
 }  // namespace
 
 ShadowPass::~ShadowPass() {
@@ -27,8 +56,8 @@ ShadowPass::~ShadowPass() {
 }
 
 bool ShadowPass::init(const ShadowShaderPaths& paths, int resolution) {
-    if (!gl::CreateFramebuffers || !gl::CreateTextures || !gl::TextureStorage2D ||
-        !gl::TextureParameteri || !gl::TextureParameterfv || !gl::NamedFramebufferTexture ||
+    if (!gl::CreateFramebuffers || !gl::CreateTextures || !gl::TextureStorage3D ||
+        !gl::TextureParameteri || !gl::TextureParameterfv || !gl::NamedFramebufferTextureLayer ||
         !gl::NamedFramebufferDrawBuffer || !gl::NamedFramebufferReadBuffer ||
         !gl::CheckNamedFramebufferStatus || !gl::ColorMask || !gl::PolygonOffset) {
         return false;
@@ -71,27 +100,43 @@ bool ShadowPass::init(const ShadowShaderPaths& paths, int resolution) {
 bool ShadowPass::create_framebuffer(int resolution) noexcept {
     destroy_framebuffer();
 
-    gl::CreateTextures(GL_TEXTURE_2D, 1, &depth_texture_);
-    gl::TextureStorage2D(depth_texture_, 1, GL_DEPTH_COMPONENT24, resolution, resolution);
+    gl::CreateTextures(GL_TEXTURE_2D_ARRAY, 1, &depth_texture_);
+    gl::TextureStorage3D(
+        depth_texture_,
+        1,
+        GL_DEPTH_COMPONENT24,
+        resolution,
+        resolution,
+        static_cast<GLsizei>(kCascadeCount));
     gl::TextureParameteri(depth_texture_, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR));
     gl::TextureParameteri(depth_texture_, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
     gl::TextureParameteri(depth_texture_, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_BORDER));
     gl::TextureParameteri(depth_texture_, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_CLAMP_TO_BORDER));
     constexpr float kBorderWhite[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     gl::TextureParameterfv(depth_texture_, GL_TEXTURE_BORDER_COLOR, kBorderWhite);
-    gl::TextureParameteri(depth_texture_, GL_TEXTURE_COMPARE_MODE, static_cast<GLint>(GL_COMPARE_REF_TO_TEXTURE));
-    gl::TextureParameteri(depth_texture_, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(GL_LEQUAL));
+    gl::TextureParameteri(
+        depth_texture_, GL_TEXTURE_COMPARE_MODE, static_cast<GLint>(GL_COMPARE_REF_TO_TEXTURE));
+    gl::TextureParameteri(
+        depth_texture_, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(GL_LEQUAL));
 
-    gl::CreateFramebuffers(1, &fbo_);
-    gl::NamedFramebufferTexture(fbo_, GL_DEPTH_ATTACHMENT, depth_texture_, 0);
-    gl::NamedFramebufferDrawBuffer(fbo_, GL_NONE);
-    gl::NamedFramebufferReadBuffer(fbo_, GL_NONE);
+    gl::CreateFramebuffers(static_cast<GLsizei>(kCascadeCount), cascade_fbos_.data());
+    for (std::size_t i = 0; i < kCascadeCount; ++i) {
+        gl::NamedFramebufferTextureLayer(
+            cascade_fbos_[i],
+            GL_DEPTH_ATTACHMENT,
+            depth_texture_,
+            0,
+            static_cast<GLint>(i));
+        gl::NamedFramebufferDrawBuffer(cascade_fbos_[i], GL_NONE);
+        gl::NamedFramebufferReadBuffer(cascade_fbos_[i], GL_NONE);
 
-    const GLenum status = gl::CheckNamedFramebufferStatus(fbo_, GL_FRAMEBUFFER);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
-        std::cerr << "[RHI/GL] Shadow framebuffer incomplete: 0x" << std::hex << status << std::dec << "\n";
-        destroy_framebuffer();
-        return false;
+        const GLenum status = gl::CheckNamedFramebufferStatus(cascade_fbos_[i], GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            std::cerr << "[RHI/GL] Shadow cascade FBO " << i << " incomplete: 0x"
+                      << std::hex << status << std::dec << "\n";
+            destroy_framebuffer();
+            return false;
+        }
     }
 
     resolution_ = resolution;
@@ -99,9 +144,11 @@ bool ShadowPass::create_framebuffer(int resolution) noexcept {
 }
 
 void ShadowPass::destroy_framebuffer() noexcept {
-    if (fbo_ && gl::DeleteFramebuffers) {
-        gl::DeleteFramebuffers(1, &fbo_);
-        fbo_ = 0;
+    for (std::uint32_t& fbo : cascade_fbos_) {
+        if (fbo && gl::DeleteFramebuffers) {
+            gl::DeleteFramebuffers(1, &fbo);
+            fbo = 0;
+        }
     }
     if (depth_texture_ && gl::DeleteTextures) {
         gl::DeleteTextures(1, &depth_texture_);
@@ -111,7 +158,7 @@ void ShadowPass::destroy_framebuffer() noexcept {
 
 bool ShadowPass::resize(int resolution) noexcept {
     const int safe_res = sanitize_shadow_resolution(resolution);
-    if (fbo_ != 0 && depth_texture_ != 0 && safe_res == resolution_) {
+    if (cascade_fbos_[0] != 0 && depth_texture_ != 0 && safe_res == resolution_) {
         return true;
     }
     return create_framebuffer(safe_res);
@@ -120,55 +167,86 @@ bool ShadowPass::resize(int resolution) noexcept {
 void ShadowPass::shutdown() noexcept {
     fallback_bones_.shutdown();
     destroy_framebuffer();
-    if (terrain_prog_ && gl::DeleteProgram) {
-        gl::DeleteProgram(terrain_prog_);
-        terrain_prog_ = 0;
-    }
-    if (instanced_prog_ && gl::DeleteProgram) {
-        gl::DeleteProgram(instanced_prog_);
-        instanced_prog_ = 0;
-    }
-    if (mesh_prog_ && gl::DeleteProgram) {
-        gl::DeleteProgram(mesh_prog_);
-        mesh_prog_ = 0;
-    }
-    if (skinned_mesh_prog_ && gl::DeleteProgram) {
-        gl::DeleteProgram(skinned_mesh_prog_);
-        skinned_mesh_prog_ = 0;
-    }
+    auto del_prog = [](std::uint32_t& p) noexcept {
+        if (p && gl::DeleteProgram) {
+            gl::DeleteProgram(p);
+            p = 0;
+        }
+    };
+    del_prog(terrain_prog_);
+    del_prog(instanced_prog_);
+    del_prog(mesh_prog_);
+    del_prog(skinned_mesh_prog_);
 }
 
 glm::mat4 ShadowPass::compute_light_view_proj(
     const glm::vec3& sun_dir,
     const glm::vec3& focus_center,
     float ortho_radius) const noexcept {
-    const float radius = std::clamp(ortho_radius, 16.0f, 400.0f);
-    const float sun_len = glm::length(sun_dir);
-    const glm::vec3 dir = (sun_len > 1e-5f) ? (sun_dir / sun_len) : glm::normalize(glm::vec3{0.55f, 0.45f, 0.35f});
-    const glm::vec3 up = (std::abs(dir.y) > 0.98f) ? glm::vec3{0.0f, 0.0f, 1.0f} : glm::vec3{0.0f, 1.0f, 0.0f};
-
-    const glm::mat4 rot_view = glm::lookAt(glm::vec3{0.0f}, -dir, up);
-    glm::vec3 light_center = glm::vec3(rot_view * glm::vec4(focus_center, 1.0f));
-
-    // Texel-snap light-space XY center to prevent shadow edge shimmering during camera translation
-    const float texel_world = (2.0f * radius) / static_cast<float>(std::max(resolution_, 1));
-    light_center.x = std::floor(light_center.x / texel_world) * texel_world;
-    light_center.y = std::floor(light_center.y / texel_world) * texel_world;
-
-    const glm::mat4 snapped_view = glm::translate(glm::mat4{1.0f}, -light_center) * rot_view;
-    const float depth_half = std::max(260.0f, radius * 2.5f);
-    const glm::mat4 light_proj = glm::ortho(-radius, radius, -radius, radius, -depth_half, depth_half);
-    return light_proj * snapped_view;
+    return build_snapped_light_view_proj(sun_dir, focus_center, ortho_radius, resolution_);
 }
 
-void ShadowPass::begin(const glm::mat4& light_view_proj) noexcept {
-    if (!is_valid()) {
+ShadowPass::CascadeData ShadowPass::compute_cascade_splits_and_matrices(
+    const glm::vec3& sun_dir,
+    const glm::mat4& camera_view,
+    float fov_deg,
+    float aspect_ratio,
+    float near_plane,
+    float far_plane,
+    float lambda) const noexcept {
+    CascadeData out{};
+    const float safe_near = std::max(0.05f, near_plane);
+    const float safe_far = std::max(safe_near + 10.0f, far_plane);
+    const float safe_lambda = std::clamp(lambda, 0.0f, 1.0f);
+    const float tan_half_fov = std::tan(glm::radians(std::clamp(fov_deg, 15.0f, 120.0f)) * 0.5f);
+    const float safe_aspect = (aspect_ratio > 0.01f) ? aspect_ratio : 1.0f;
+    const glm::mat4 inv_cam_view = glm::inverse(camera_view);
+
+    for (std::size_t c = 0; c < kCascadeCount; ++c) {
+        const float p = static_cast<float>(c + 1u) / static_cast<float>(kCascadeCount);
+        const float log_split = safe_near * std::pow(safe_far / safe_near, p);
+        const float uni_split = safe_near + (safe_far - safe_near) * p;
+        out.split_depths[c] = safe_lambda * log_split + (1.0f - safe_lambda) * uni_split;
+    }
+
+    for (std::size_t c = 0; c < kCascadeCount; ++c) {
+        const float prev_split = (c == 0u) ? safe_near : out.split_depths[c - 1u];
+        // Extend slice near slightly into previous cascade so 15% border-blending never samples out of bounds
+        const float slice_near = (c == 0u) ? safe_near : std::max(safe_near, prev_split * 0.85f);
+        const float slice_far = out.split_depths[c];
+
+        // Compute bounding sphere strictly in view space so camera rotation never alters texel_world
+        const float far_y = slice_far * tan_half_fov;
+        const float far_x = far_y * safe_aspect;
+        const float half_z = 0.5f * (slice_far - slice_near);
+        const float sphere_radius = std::sqrt(far_x * far_x + far_y * far_y + half_z * half_z);
+        const float ortho_radius = std::clamp(sphere_radius, 8.0f, 800.0f);
+
+        const float center_view_z = -0.5f * (slice_near + slice_far);
+        const glm::vec3 world_center = glm::vec3(inv_cam_view * glm::vec4{0.0f, 0.0f, center_view_z, 1.0f});
+
+        out.ortho_radii[c] = ortho_radius;
+        out.focus_centers[c] = world_center;
+        out.light_view_projs[c] = build_snapped_light_view_proj(
+            sun_dir, world_center, ortho_radius, resolution_);
+    }
+    return out;
+}
+
+void ShadowPass::begin_cascade(std::size_t cascade_idx, const glm::mat4& light_view_proj) noexcept {
+    if (!is_valid() || cascade_idx >= kCascadeCount) {
         return;
     }
     current_lvp_ = light_view_proj;
-    gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, cascade_fbos_[cascade_idx]);
     gl::Viewport(0, 0, resolution_, resolution_);
     gl::Enable(GL_DEPTH_TEST);
+    if (gl::DepthFunc) {
+        gl::DepthFunc(GL_LESS);
+    }
+    if (gl::DepthMask) {
+        gl::DepthMask(GL_TRUE);
+    }
     gl::Enable(GL_CULL_FACE);
     gl::CullFace(GL_BACK);
     gl::FrontFace(GL_CCW);

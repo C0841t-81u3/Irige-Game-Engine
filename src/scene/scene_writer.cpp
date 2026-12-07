@@ -171,7 +171,12 @@ std::string SceneSerializer::serialize_to_string(
     oss << "cast_shadows = " << (sun.cast_shadows ? "true" : "false") << "\n";
     oss << "shadow_resolution = " << sun.shadow_resolution << "\n";
     oss << "shadow_radius = " << sun.shadow_radius << "\n";
-    oss << "shadow_bias = " << sun.shadow_bias << "\n\n";
+    oss << "shadow_bias = " << sun.shadow_bias << "\n";
+    oss << "csm_lambda = " << sun.csm_lambda << "\n";
+    oss << "sky_turbidity = " << sun.sky_turbidity << "\n";
+    oss << "atmosphere_density = " << sun.atmosphere_density << "\n";
+    oss << "ibl_intensity = " << sun.ibl_intensity << "\n";
+    oss << "debug_cascades = " << (sun.debug_cascades ? "true" : "false") << "\n\n";
 
     const TerrainSettings& ts = scene.terrain();
     oss << "[terrain]\n";

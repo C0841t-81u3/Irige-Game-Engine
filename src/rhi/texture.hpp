@@ -51,6 +51,7 @@ struct TextureBudgetConfig {
     QualityPreset preset,
     bool enable_compression = true) noexcept;
 [[nodiscard]] int shadow_resolution_for_preset(QualityPreset preset) noexcept;
+[[nodiscard]] int shadow_pcf_radius_for_preset(QualityPreset preset) noexcept;
 
 /// RAII OpenGL 4.5 DSA immutable 2D texture wrapper with GPU block compression,
 /// mipmap bias streaming controls, and exact driver-backed VRAM reporting.

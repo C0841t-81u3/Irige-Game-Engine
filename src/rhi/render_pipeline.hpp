@@ -16,11 +16,13 @@
 #include "rhi/bone_palette_buffer.hpp"
 #include "rhi/framebuffer.hpp"
 #include "rhi/gpu_cull_pass.hpp"
+#include "rhi/ibl_pass.hpp"
 #include "rhi/instanced_pass.hpp"
 #include "rhi/mesh_library.hpp"
 #include "rhi/mesh_pass.hpp"
 #include "rhi/renderer.hpp"
 #include "rhi/shadow_pass.hpp"
+#include "rhi/sky_pass.hpp"
 #include "rhi/texture.hpp"
 #include "scene/picking.hpp"
 #include "scene/scene.hpp"
@@ -41,6 +43,7 @@ struct RenderPipelineInitDesc {
     int initial_viewport_w{960};
     int initial_viewport_h{540};
     int initial_shadow_res{2048};
+    int initial_shadow_pcf_radius{1};
     bool use_offscreen_fbo{true};
     TextureBudgetConfig texture_budget{};
     void* log_user_data{nullptr};
@@ -98,6 +101,10 @@ public:
         }
     }
     void resize_shadow_map(int resolution) noexcept { shadow_pass_.resize(resolution); }
+    void set_shadow_pcf_radius(int radius) noexcept {
+        shadow_pcf_radius_ = (radius < 0) ? 0 : (radius > 2 ? 2 : radius);
+    }
+    [[nodiscard]] int shadow_pcf_radius() const noexcept { return shadow_pcf_radius_; }
     void set_wireframe(bool enabled) noexcept;
     void begin_backbuffer_pass(int width, int height) noexcept;
     void upload_terrain(const MeshDataView& mesh);
@@ -171,6 +178,8 @@ public:
     [[nodiscard]] const IRenderer* renderer() const noexcept { return active_renderer_; }
     [[nodiscard]] const Framebuffer& viewport_framebuffer() const noexcept { return viewport_fbo_; }
     [[nodiscard]] const ShadowPass& shadow_pass() const noexcept { return shadow_pass_; }
+    [[nodiscard]] const SkyPass& sky_pass() const noexcept { return sky_pass_; }
+    [[nodiscard]] const IblPass& ibl_pass() const noexcept { return ibl_pass_; }
     [[nodiscard]] const InstancedPass& instanced_pass() const noexcept { return instanced_pass_; }
     [[nodiscard]] const GpuCullPass& gpu_cull_pass() const noexcept { return gpu_cull_pass_; }
     [[nodiscard]] const MeshPass& mesh_pass() const noexcept { return mesh_pass_; }
@@ -204,6 +213,21 @@ private:
         int target_w,
         int target_h) noexcept;
 
+    std::uint32_t render_shadow_cascades(
+        const runtime::EngineRuntime& runtime,
+        core::LinearArena& frame_arena,
+        core::FrameProfiler* profiler,
+        FrameUniforms& frame,
+        float aspect,
+        bool sun_active,
+        bool terrain_active,
+        bool swarm_drawable,
+        bool use_gpu_cull,
+        std::uint32_t total_entities,
+        std::uint32_t raw_gpu_count,
+        std::span<const IrigeInstanceData> char_shadow_instances,
+        std::span<DrawElementsIndirectCommand> char_cmd_scratch) noexcept;
+
     static void hook_upload_terrain(void* user, const MeshDataView& mesh);
     static bool hook_assign_node_model(void* user, scene::SceneNode& node, std::string_view raw_path);
     static void hook_clear_model_cache(void* user) noexcept;
@@ -229,8 +253,11 @@ private:
     GpuCullPass gpu_cull_pass_{};
     std::uint32_t last_gpu_cull_entities_{0u};
     ShadowPass shadow_pass_{};
+    SkyPass sky_pass_{};
+    IblPass ibl_pass_{};
     MeshPass mesh_pass_{};
     BonePaletteBuffer bone_palette_{};
+    int shadow_pcf_radius_{1};
 
     TextureCompressionCaps compression_caps_{};
     TextureBudgetConfig texture_budget_{};

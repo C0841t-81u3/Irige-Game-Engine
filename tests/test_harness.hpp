@@ -74,6 +74,11 @@ int test_gltf_compression_and_streaming_gpu(
     GlTestContext& gl);
 
 int test_rhi_passes(const std::filesystem::path& project_root, GlTestContext& gl);
+int test_csm_sky_ibl_headless(const std::filesystem::path& project_root);
+int test_csm_sky_ibl_gpu(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root,
+    GlTestContext& gl);
 
 int test_engine_runtime_headless(
     const std::filesystem::path& exe_dir,

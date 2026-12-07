@@ -14,14 +14,12 @@ layout(std430, binding = 1) readonly buffer BonePaletteBuffer {
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
-uniform mat4 uLightViewProj;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vTangent;
 out vec3 vBitangent;
 out vec2 vTexCoord;
-out vec4 vLightSpacePos;
 
 mat4 computeSkinMatrix() {
     uint maxIdx = uint(max(uBones.length() - 1, 0));
@@ -65,6 +63,5 @@ void main() {
     vTangent = T;
     vBitangent = B;
     vTexCoord = aTexCoord;
-    vLightSpacePos = uLightViewProj * worldPos;
     gl_Position = uViewProj * worldPos;
 }

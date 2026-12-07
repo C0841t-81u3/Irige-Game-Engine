@@ -231,9 +231,12 @@ int test_rhi_passes(const std::filesystem::path& project_root, GlTestContext& gl
     shadow_cam.pitch_deg = -85.0f;
 
     irige::rhi::FrameUniforms sframe{};
-    sframe.view_proj = shadow_cam.projection_matrix(1.0f) * shadow_cam.view_matrix();
+    sframe.view_matrix = shadow_cam.view_matrix();
+    sframe.view_proj = shadow_cam.projection_matrix(1.0f) * sframe.view_matrix;
+    sframe.inv_view_proj = glm::inverse(sframe.view_proj);
     sframe.model = glm::mat4{1.0f};
-    sframe.light_view_proj = test_lvp;
+    sframe.light_view_projs[0] = test_lvp;
+    sframe.cascade_splits = glm::vec3{50.0f, 120.0f, 260.0f};
     sframe.camera_pos = shadow_cam.position;
     sframe.sun_dir = test_sun_dir;
     sframe.sun_color = glm::vec3{3.2f, 2.5f, 1.8f};
@@ -312,9 +315,12 @@ int test_rhi_passes(const std::filesystem::path& project_root, GlTestContext& gl
             }
 
             irige::rhi::FrameUniforms pf{};
-            pf.view_proj = probe_cam.projection_matrix(1.0f) * probe_cam.view_matrix();
+            pf.view_matrix = probe_cam.view_matrix();
+            pf.view_proj = probe_cam.projection_matrix(1.0f) * pf.view_matrix;
+            pf.inv_view_proj = glm::inverse(pf.view_proj);
             pf.model = glm::mat4{1.0f};
-            pf.light_view_proj = sk_lvp;
+            pf.light_view_projs[0] = sk_lvp;
+            pf.cascade_splits = glm::vec3{50.0f, 120.0f, 260.0f};
             pf.camera_pos = probe_cam.position;
             pf.sun_dir = sk_sun_dir;
             pf.sun_color = glm::vec3{3.2f, 2.5f, 1.8f};

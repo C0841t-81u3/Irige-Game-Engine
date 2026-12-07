@@ -280,9 +280,11 @@ int test_standalone_pipeline_backbuffer(
     pdesc.engine_root = project_root;
     pdesc.use_offscreen_fbo = false;
     pdesc.initial_shadow_res = irige::rhi::shadow_resolution_for_preset(irige::rhi::QualityPreset::Low);
+    pdesc.initial_shadow_pcf_radius = irige::rhi::shadow_pcf_radius_for_preset(irige::rhi::QualityPreset::Low);
     pdesc.texture_budget = irige::rhi::make_texture_budget_for_preset(irige::rhi::QualityPreset::Low);
     IRIGE_CHECK(standalone_pipe->init(pdesc));
     IRIGE_CHECK(standalone_pipe->shadow_pass().resolution() == 1024);
+    IRIGE_CHECK(standalone_pipe->shadow_pcf_radius() == 0);
     IRIGE_CHECK(standalone_pipe->texture_budget().quality == irige::rhi::TextureQuality::Low);
     IRIGE_CHECK(standalone_pipe->renderer() != nullptr);
     IRIGE_CHECK(!standalone_pipe->viewport_framebuffer().is_valid());
@@ -328,7 +330,7 @@ int test_standalone_pipeline_backbuffer(
     }
     g_track_allocs.store(false, std::memory_order_relaxed);
     IRIGE_CHECK(g_cpp_new_allocs.load(std::memory_order_relaxed) == 0);
-    IRIGE_CHECK(bb_stats.draw_calls == 8u);
+    IRIGE_CHECK(bb_stats.draw_calls == 17u);
     IRIGE_CHECK(bb_stats.total_entities == 10000u);
     IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ShadowPass).raw_ms > 0.0);
     IRIGE_CHECK(pipe_profiler.stats(irige::core::ProfilePass::ColorPass).raw_ms > 0.0);

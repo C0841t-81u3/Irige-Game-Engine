@@ -8,14 +8,12 @@ layout(location = 3) in vec4 aTangent;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
-uniform mat4 uLightViewProj;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vTangent;
 out vec3 vBitangent;
 out vec2 vTexCoord;
-out vec4 vLightSpacePos;
 
 void main() {
     vec4 worldPos = uModel * vec4(aPosition, 1.0);
@@ -36,6 +34,5 @@ void main() {
     vTangent = T;
     vBitangent = B;
     vTexCoord = aTexCoord;
-    vLightSpacePos = uLightViewProj * worldPos;
     gl_Position = uViewProj * worldPos;
 }
