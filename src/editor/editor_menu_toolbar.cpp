@@ -149,6 +149,29 @@ void EditorApp::draw_main_menu_bar() {
             redo();
         }
         ImGui::EndDisabled();
+
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Keymap")) {
+            if (ImGui::MenuItem(
+                    "Blender (G/R/S + MMB Orbit)",
+                    nullptr,
+                    ctx_.keymap == EditorKeymap::Blender)) {
+                set_keymap(EditorKeymap::Blender);
+            }
+            if (ImGui::MenuItem(
+                    "Standard (W/E/R + RMB Fly)",
+                    nullptr,
+                    ctx_.keymap == EditorKeymap::Standard)) {
+                set_keymap(EditorKeymap::Standard);
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Inspector Panel", "N", &ctx_.inspector_visible)) {
+        }
+        bool bridge_watch = blender_bridge_.is_watching();
+        if (ImGui::MenuItem("Blender Live Bridge", nullptr, &bridge_watch)) {
+            blender_bridge_.set_watching(bridge_watch);
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Project")) {
@@ -258,21 +281,41 @@ void EditorApp::draw_top_toolbar(const core::LinearArena& frame_arena, const cor
 
     auto gizmo_btn = [&](const char* label, GizmoOperation op) {
         if (toolbar_toggle_button(label, ctx_.gizmo_op == op, theme::kAccentBlueActive, theme::kAccentBlue)) {
-            ctx_.gizmo_op = op;
+            set_gizmo_operation(op);
         }
         ImGui::SameLine();
     };
-    gizmo_btn("Move [W]", GizmoOperation::Translate);
-    gizmo_btn("Rotate [E]", GizmoOperation::Rotate);
-    gizmo_btn("Scale [R]", GizmoOperation::Scale);
+    const bool is_blender = (ctx_.keymap == EditorKeymap::Blender);
+    gizmo_btn(is_blender ? "Move [G]###GizmoMove" : "Move [W]###GizmoMove", GizmoOperation::Translate);
+    gizmo_btn(is_blender ? "Rotate [R]###GizmoRotate" : "Rotate [E]###GizmoRotate", GizmoOperation::Rotate);
+    gizmo_btn(is_blender ? "Scale [S]###GizmoScale" : "Scale [R]###GizmoScale", GizmoOperation::Scale);
 
-    if (ImGui::Button(ctx_.gizmo_world_space ? "World" : "Local")) {
+    if (ImGui::Button(ctx_.gizmo_world_space ? "World###SpaceToggle" : "Local###SpaceToggle")) {
         ctx_.gizmo_world_space = !ctx_.gizmo_world_space;
     }
     ImGui::SameLine();
 
     if (toolbar_toggle_button("Snap", ctx_.gizmo_snap, theme::kAccentBlueActive, theme::kAccentBlue)) {
         ctx_.gizmo_snap = !ctx_.gizmo_snap;
+    }
+    ImGui::SameLine();
+
+    if (toolbar_toggle_button(
+            is_blender ? "Keymap: Blender###KeymapToggle" : "Keymap: Standard###KeymapToggle",
+            is_blender,
+            theme::kAccentBlueActive,
+            theme::kAccentBlue)) {
+        set_keymap(is_blender ? EditorKeymap::Standard : EditorKeymap::Blender);
+    }
+    ImGui::SameLine();
+
+    const bool bridge_watching = blender_bridge_.is_watching();
+    if (toolbar_toggle_button(
+            bridge_watching ? "Bridge: Watching###BridgeToggle" : "Bridge: Off###BridgeToggle",
+            bridge_watching,
+            ImVec4(0.18f, 0.48f, 0.30f, 1.0f),
+            ImVec4(0.22f, 0.56f, 0.36f, 1.0f))) {
+        blender_bridge_.set_watching(!bridge_watching);
     }
 
     const auto stats = pipeline_.last_stats();

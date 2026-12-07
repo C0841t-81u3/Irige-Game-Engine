@@ -208,6 +208,75 @@ bool RenderPipeline::request_node_model_async(
     return true;
 }
 
+bool RenderPipeline::invalidate_model_cache(
+    std::string_view raw_path,
+    runtime::EngineRuntime* runtime) {
+    if (raw_path.empty()) {
+        return false;
+    }
+    const std::string resolved = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, raw_path);
+
+    bool invalidated = false;
+    for (std::size_t i = 0; i < kMaxModelAssets; ++i) {
+        auto& slot = model_cache_[i];
+        if (!slot.loaded) {
+            continue;
+        }
+        if (std::string_view(slot.path) == resolved ||
+            std::string_view(slot.path) == raw_path ||
+            std::string_view(slot.alias_path) == raw_path) {
+            slot.model.destroy();
+            slot.path[0] = '\0';
+            slot.alias_path[0] = '\0';
+            slot.loaded = false;
+            invalidated = true;
+
+            if (runtime != nullptr) {
+                for (scene::SceneNode& scene_node : runtime->scene().nodes()) {
+                    if (scene_node.model_cache_idx == static_cast<int>(i)) {
+                        scene_node.model_cache_idx = -1;
+                        runtime->sync_node_animation(scene_node);
+                    }
+                }
+            }
+        }
+    }
+    return invalidated;
+}
+
+bool RenderPipeline::invalidate_and_reload_model_async(
+    scene::SceneNode& node,
+    std::string_view raw_path,
+    runtime::EngineRuntime* runtime) {
+    (void)invalidate_model_cache(raw_path, runtime);
+    if (raw_path.empty()) {
+        node.asset_path[0] = '\0';
+        node.model_cache_idx = -1;
+        if (runtime) {
+            runtime->mark_colliders_dirty();
+            runtime->sync_node_animation(node);
+        }
+        return true;
+    }
+
+    scene::Scene::set_node_asset(node, raw_path);
+    node.model_cache_idx = -1;
+    if (runtime) {
+        runtime->mark_colliders_dirty();
+        runtime->sync_node_animation(node);
+    }
+
+    const std::string resolved = runtime::EngineRuntime::resolve_asset_file(
+        exe_dir_, project_root_, engine_root_, raw_path);
+    const bool queued = asset_streamer_.request_model(resolved, texture_budget_, raw_path, true);
+    if (!queued) {
+        log_message(IRIGE_LOG_ERROR, "[Streaming] Forced reload failed: queue full or path invalid");
+        return false;
+    }
+    return true;
+}
+
 void RenderPipeline::handle_streamed_model_ready(
     std::string_view resolved_path,
     assets::GpuMeshModel&& model,

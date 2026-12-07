@@ -44,7 +44,9 @@ int test_editor_workspace(
         nullptr,
         test_history_file,
         true));
-    IRIGE_CHECK(editor.runtime().service_registry().service_count() == 7u);
+    IRIGE_CHECK(editor.runtime().service_registry().service_count() == 8u);
+    IRIGE_CHECK(editor.runtime().service_registry().find_service(
+                    irige::core::EngineServiceId::BlenderBridge) != nullptr);
     IRIGE_CHECK(editor.scene().node_count() == 8);
     IRIGE_CHECK(editor.audio_engine().is_initialized() && editor.audio_engine().is_null_backend());
     IRIGE_CHECK(editor.audio_engine().loaded_source_count() >= 1u);
@@ -265,6 +267,12 @@ int test_editor_workspace(
     swarm_node->script_path[0] = '\0';
 
     if (run_editor_features_checks(editor, arena, timer, project_root) != 0) {
+        fs::remove(test_history_file, ec);
+        editor.shutdown();
+        return 1;
+    }
+
+    if (run_editor_blender_ux_and_bridge_checks(editor, arena, timer, project_root) != 0) {
         fs::remove(test_history_file, ec);
         editor.shutdown();
         return 1;

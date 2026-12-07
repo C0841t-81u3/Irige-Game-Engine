@@ -41,6 +41,7 @@ bool EditorApp::new_scene() {
         return false;
     }
     select_default_node_after_load();
+    viewport_panel_.orbit_camera().sync_from_camera(runtime_.camera());
     current_scene_path_.clear();
     clear_scene_dirty();
     reset_undo_baseline();
@@ -80,6 +81,7 @@ bool EditorApp::load_scene(const std::filesystem::path& path) {
         return false;
     }
     select_default_node_after_load();
+    viewport_panel_.orbit_camera().sync_from_camera(runtime_.camera());
     current_scene_path_ = resolved;
     clear_scene_dirty();
     reset_undo_baseline();
@@ -116,6 +118,7 @@ bool EditorApp::switch_project(const ProjectManifest& project) {
         new_scene();
     }
     asset_console_panel_.set_project_root(project_root_);
+    blender_bridge_.configure(project_root_);
     export_dir_buf_[0] = '\0';
     has_export_result_ = false;
     update_window_title();
@@ -300,6 +303,71 @@ ExportResult EditorApp::export_game(const std::filesystem::path& output_dir) {
         log_message(IRIGE_LOG_ERROR, msg);
     }
     return res;
+}
+
+scene::NodeId spawn_editor_node(
+    EditorContext& ctx,
+    scene::NodeType type,
+    scene::NodeId parent_id,
+    const char* name_prefix,
+    const char* undo_label) {
+    if (!ctx.runtime) {
+        return scene::kInvalidNodeId;
+    }
+    auto& sc = ctx.runtime->scene();
+    const char* safe_prefix = (name_prefix && *name_prefix) ? name_prefix : "Node3D";
+    char name_buf[64];
+    std::snprintf(name_buf, sizeof(name_buf), "%s_%u", safe_prefix, ctx.added_node_counter++);
+
+    const scene::NodeId created = sc.add_node(name_buf, type, parent_id);
+    if (created == scene::kInvalidNodeId) {
+        ctx.log_message(IRIGE_LOG_WARN, "[Scene] Maximum node capacity reached");
+        return scene::kInvalidNodeId;
+    }
+
+    if (scene::SceneNode* added = sc.find_node(created)) {
+        if (type == scene::NodeType::MeshInstance) {
+            added->transform.position = ctx.spawn_position_ahead(22.0f);
+            ctx.runtime->mark_colliders_dirty();
+        } else if (type == scene::NodeType::DirectionalLight) {
+            added->transform.position = ctx.spawn_position_ahead(14.0f, 12.0f);
+        } else if (type == scene::NodeType::CharacterBody3D) {
+            const glm::vec3 pos = ctx.spawn_position_ahead(12.0f);
+            added->transform.position = pos;
+            added->albedo_tint = glm::vec3{0.22f, 0.70f, 0.92f};
+            added->character_state.position[0] = pos.x;
+            added->character_state.position[1] = pos.y;
+            added->character_state.position[2] = pos.z;
+            added->character_state.floor_normal[0] = 0.0f;
+            added->character_state.floor_normal[1] = 1.0f;
+            added->character_state.floor_normal[2] = 0.0f;
+            added->character_state.is_grounded = 1u;
+
+            bool another_follow = false;
+            for (const auto& existing : sc.nodes()) {
+                if (existing.id != added->id &&
+                    existing.type == scene::NodeType::CharacterBody3D &&
+                    existing.character.follow_camera) {
+                    another_follow = true;
+                    break;
+                }
+            }
+            added->character.follow_camera = !another_follow;
+        } else if (type == scene::NodeType::AudioSource3D) {
+            added->transform.position = ctx.spawn_position_ahead(12.0f, 2.0f);
+            scene::Scene::set_node_audio(*added, "assets/audio/beacon_chime.wav");
+            added->audio.spatialized = true;
+            ctx.runtime->sync_audio_source(*added);
+        }
+    }
+
+    ctx.selected_node_id = created;
+    ctx.mark_scene_dirty();
+    char log_buf[128];
+    std::snprintf(log_buf, sizeof(log_buf), "[Scene] Added node '%s'", name_buf);
+    ctx.log_message(IRIGE_LOG_INFO, log_buf);
+    ctx.record_undo((undo_label && *undo_label) ? undo_label : "Add Node");
+    return created;
 }
 
 }  // namespace irige::editor

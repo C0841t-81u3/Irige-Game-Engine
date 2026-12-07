@@ -61,6 +61,10 @@ int test_skeletal_animation_cpu(const std::filesystem::path& project_root);
 int test_native_script_host_and_hot_reload(const std::filesystem::path& exe_dir);
 int test_project_manager(const std::filesystem::path& project_root);
 int test_undo_stack_unit();
+int test_blender_keymap_unit();
+int test_blender_bridge_headless(
+    const std::filesystem::path& exe_dir,
+    const std::filesystem::path& project_root);
 
 int test_two_phase_gltf_cpu_decode(const std::filesystem::path& project_root);
 int test_gltf_compression_and_streaming_gpu(
@@ -86,6 +90,12 @@ int test_editor_workspace(
     GlTestContext& gl);
 
 int run_editor_features_checks(
+    irige::editor::EditorApp& editor,
+    irige::core::LinearArena& arena,
+    irige::core::FrameTimer& timer,
+    const std::filesystem::path& project_root);
+
+int run_editor_blender_ux_and_bridge_checks(
     irige::editor::EditorApp& editor,
     irige::core::LinearArena& arena,
     irige::core::FrameTimer& timer,

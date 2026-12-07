@@ -361,6 +361,7 @@ endif()
 # Editor Executable Target (`irige_engine`)
 # ---------------------------------------------------------------------------
 set(IRIGE_EDITOR_SOURCES
+    src/editor/blender_bridge_service.cpp
     src/editor/editor_app.cpp
     src/editor/editor_menu_toolbar.cpp
     src/editor/editor_scene_actions.cpp
@@ -373,6 +374,7 @@ set(IRIGE_EDITOR_SOURCES
     src/editor/panels/inspector_world_sections.cpp
     src/editor/panels/profiler_vram_tab.cpp
     src/editor/panels/scene_tree_panel.cpp
+    src/editor/panels/viewport_blender_ux.cpp
     src/editor/panels/viewport_panel.cpp
     src/editor/project_manager.cpp
     src/editor/project_scaffolder.cpp
@@ -451,6 +453,7 @@ if(BUILD_TESTING)
     add_executable(irige_tests
         tests/test_assets_streaming.cpp
         tests/test_audio_animation.cpp
+        tests/test_blender_bridge.cpp
         tests/test_editor_features.cpp
         tests/test_editor_runtime.cpp
         tests/test_editor_workspace.cpp
